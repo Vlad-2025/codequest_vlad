@@ -1,0 +1,45 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>SecureTasks · Server dashboard</title>
+  <link rel="stylesheet" href="/dashboard/app.css">
+  <script src="/dashboard/app.js" defer></script>
+</head>
+<body>
+  <header>
+    <div class="brand">SecureTasks <span>server dashboard · read-only</span></div>
+    <div class="right">
+      <label class="auto"><input type="checkbox" id="auto" checked> live (5 s)</label>
+      <span id="updated"></span>
+      <button id="logout" hidden>Sign out</button>
+    </div>
+  </header>
+
+  <section id="login" class="login" hidden>
+    <h1>Sign in</h1>
+    <p>Password: <code>infra/secrets/dashboard_password</code> (printed by <code>dev-up.sh</code>).</p>
+    <form id="loginForm">
+      <input id="password" type="password" autocomplete="current-password" placeholder="Dashboard password" required>
+      <button type="submit">Sign in</button>
+    </form>
+    <p id="loginError" class="error"></p>
+    <p class="note">This page only works on the laptop running the server. It can look, not change:
+      policy, approvals and tasks need a fingerprint signature on a phone.</p>
+  </section>
+
+  <main id="app" hidden>
+    <nav id="tabs">
+      <button data-tab="overview" class="active">Overview</button>
+      <button data-tab="audit">Audit log</button>
+      <button data-tab="people">People</button>
+      <button data-tab="devices">Devices</button>
+      <button data-tab="tasks">Tasks</button>
+      <button data-tab="groups">Groups</button>
+    </nav>
+    <div id="error" class="error"></div>
+    <div id="view"></div>
+  </main>
+</body>
+</html>

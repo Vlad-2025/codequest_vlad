@@ -40,7 +40,7 @@ private class Node(val userId: String, val label: String, val depth: Int, val ed
 /**
  * The delegation tree of one task, drawn on a Canvas:
  * nodes = people (group hand-offs are expanded into members), arrows = hand-offs,
- * 🔒 on an arrow = its signature checked out on this phone, colour = the task's status.
+ * a dot on an arrow = its signature checked out on this phone, colour = the task's status.
  */
 @Composable
 fun TaskGraph(
@@ -54,11 +54,15 @@ fun TaskGraph(
     val levels = (d.edges.maxOfOrNull { it.depth } ?: 0) + 1
     val leaves = remember(root) { layout(root) }
     val statusColor = when (d.status) {
-        TaskStatus.DONE -> Color(0xFF2E7D32)
-        TaskStatus.IN_PROGRESS -> Color(0xFF1E6FD9)
-        else -> Color(0xFF757575)
+        TaskStatus.DONE -> Palette.Navy
+        TaskStatus.IN_PROGRESS -> Palette.Steel
+        else -> Palette.Stone
     }
     val labelColor = MaterialTheme.colorScheme.onSurface
+    val edgeOk = MaterialTheme.colorScheme.onSurfaceVariant
+    val edgeBad = tone.bad
+    val creatorColor = Palette.Sky
+    val ringColor = MaterialTheme.colorScheme.primary
     val okEdges = remember(d, people) { d.edges.filter { edgeSignatureOk(it, d.id, people) }.toSet() }
 
     Column {
@@ -73,23 +77,24 @@ fun TaskGraph(
                 n.children.forEach { c ->
                     val q = pos(c)
                     val ok = c.edge != null && c.edge in okEdges
-                    arrow(p, q, r, if (ok) Color(0xFF424242) else Color(0xFFC62828))
+                    arrow(p, q, r, if (ok) edgeOk else edgeBad)
+                    // Marker on the arrow: filled dot = signature verified on this phone, ring = not verified.
                     val mid = Offset((p.x + q.x) / 2, (p.y + q.y) / 2)
-                    val mark = measurer.measure(if (ok) "🔒" else "⚠", TextStyle(fontSize = 12.sp))
-                    drawText(mark, topLeft = Offset(mid.x - mark.size.width / 2f, mid.y - mark.size.height / 2f))
+                    if (ok) drawCircle(edgeOk, radius = 4.dp.toPx(), center = mid)
+                    else drawCircle(edgeBad, radius = 5.dp.toPx(), center = mid, style = Stroke(width = 2.dp.toPx()))
                     drawNode(c)
                 }
                 val isLastActor = n.userId == d.lastActorId
-                drawCircle(if (n.depth == 0) Color(0xFF6A4C9C) else statusColor, radius = r, center = p)
-                if (isLastActor) drawCircle(Color(0xFFFFB300), radius = r + 4.dp.toPx(), center = p, style = Stroke(width = 3.dp.toPx()))
+                drawCircle(if (n.depth == 0) creatorColor else statusColor, radius = r, center = p)
+                if (isLastActor) drawCircle(ringColor, radius = r + 4.dp.toPx(), center = p, style = Stroke(width = 3.dp.toPx()))
                 val text = measurer.measure(n.label, TextStyle(fontSize = 11.sp, color = labelColor))
                 drawText(text, topLeft = Offset(p.x - text.size.width / 2f, p.y + r + 3.dp.toPx()))
             }
             drawNode(root)
         }
         Text(
-            "Arrows = hand-offs · 🔒 signature verified on this phone · purple = creator · " +
-                "colour = status (${d.status.replace('_', ' ')}) · yellow ring = last change · " +
+            "Arrows = hand-offs · dot on an arrow = signature verified on this phone (red ring = not verified) · " +
+                "light blue = creator · colour = status (${d.status.replace('_', ' ')}) · ring = last change · " +
                 "${levels - 1} of ${Policy.MAX_DELEGATION_DEPTH} levels used",
             style = MaterialTheme.typography.bodySmall,
         )
@@ -151,7 +156,8 @@ private fun layout(root: Node): Int {
 /** Is this hand-off signed by its giver and does it say exactly what the record says? */
 private fun edgeSignatureOk(e: EdgeDto, taskId: String, people: Map<String, PersonDto>): Boolean {
     val st = runCatching { TaskActions.parse(e.statement) }.getOrNull() ?: return false
-    if (st.action != TaskActions.DELEGATE || st.taskId != taskId || st.actorId != e.fromId || st.target != e.toId || st.depth != e.depth) return false
+    val kindOk = st.action == TaskActions.DELEGATE || (st.action == TaskActions.SUBTASK && e.depth == 1)
+    if (!kindOk || st.taskId != taskId || st.actorId != e.fromId || st.target != e.toId || st.depth != e.depth) return false
     val key = people[e.fromId]?.identityKey ?: return false
     return Membership.verify(key, e.statement, e.signature)
 }

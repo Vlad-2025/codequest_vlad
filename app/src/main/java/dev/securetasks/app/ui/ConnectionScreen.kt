@@ -1,6 +1,8 @@
 package dev.securetasks.app.ui
 
+import android.app.Activity
 import android.content.Context
+import android.view.WindowManager
 import android.content.pm.PackageManager
 import android.os.Build
 import android.provider.Settings
@@ -18,15 +20,14 @@ import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -37,13 +38,19 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import dev.securetasks.app.account.AccountRegistry
 import dev.securetasks.app.account.AccountStore
 import dev.securetasks.app.account.Session
+import dev.securetasks.app.identity.DeviceAttestation
+import dev.securetasks.app.identity.PolicyGate
 import dev.securetasks.app.net.ApiClient
+import dev.securetasks.shared.AttestationReportDto
+import dev.securetasks.shared.Membership
+import dev.securetasks.shared.OrgPolicy
 import dev.securetasks.shared.EnrollFinishRequest
 import dev.securetasks.shared.EnrollStartRequest
 import dev.securetasks.shared.EnrollmentLink
@@ -58,11 +65,11 @@ import java.text.DateFormat
 
 /** One colour per account, so it's obvious on the screen mirror whose phone view this is. */
 val AccountColors = listOf(
-    Color(0xFF6A4C9C), // purple
-    Color(0xFF1E6FD9), // blue
-    Color(0xFF2E8B57), // green
-    Color(0xFFE07B00), // orange
-    Color(0xFFC62828), // red
+    Color(0xFF274C77), // navy
+    Color(0xFF6096BA), // steel blue
+    Color(0xFF8B8C89), // warm grey
+    Color(0xFF3E7CB1), // mid blue
+    Color(0xFF1B3554), // deep navy
 )
 
 fun accountColor(index: Int): Color = AccountColors[index.mod(AccountColors.size)]
@@ -72,7 +79,7 @@ fun accountColor(index: Int): Color = AccountColors[index.mod(AccountColors.size
  *   not connected -> create account (email code) -> sign in -> signed in (+ organisation)
  */
 @Composable
-fun ConnectionScreen(registry: AccountRegistry, incomingLink: String?, onLinkHandled: () -> Unit) {
+fun ConnectionScreen(registry: AccountRegistry, incomingLink: String?, onLinkHandled: () -> Unit, resumeTick: Int = 0) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
 
@@ -80,9 +87,20 @@ fun ConnectionScreen(registry: AccountRegistry, incomingLink: String?, onLinkHan
     var activeId by remember { mutableStateOf(registry.activeId) }
 
     // The active account's store; switching accounts swaps keys, database and session.
-    val store: AccountStore? = remember(activeId) {
-        activeId?.let { id -> AccountStore(context, id).also { it.restoreSession() } }
+    // If the phone is locked the database can't open yet: show that and try again on resume.
+    var openAttempt by remember { mutableStateOf(0) }
+    val opened: Pair<AccountStore?, String?> = remember(activeId, openAttempt) {
+        val id = activeId
+        if (id == null) null to null
+        else try {
+            AccountStore(context, id).also { it.restoreSession() } to null
+        } catch (e: Exception) {
+            null to (e.message ?: e.javaClass.simpleName)
+        }
     }
+    val store: AccountStore? = opened.first
+    val lockedError: String? = opened.second
+    LaunchedEffect(resumeTick) { if (lockedError != null) openAttempt++ }
 
     var account by remember(store) { mutableStateOf(store?.load()) }
     var status by remember(store) { mutableStateOf(DeviceStatus.read(context, store)) }
@@ -94,8 +112,18 @@ fun ConnectionScreen(registry: AccountRegistry, incomingLink: String?, onLinkHan
     var groupTick by remember { mutableStateOf(0) }
     var live by remember { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
+    // Admin-signed policy in force for this account (last verified copy until the server answers).
+    var policy by remember(store) { mutableStateOf(runCatching { store?.localPolicy() }.getOrNull() ?: OrgPolicy.DEFAULT) }
+    var report by remember(store) { mutableStateOf<AttestationReportDto?>(null) }
+    // From the server after sign-in: "pending" or "certified" (null = not known yet).
+    var membership by remember(store) { mutableStateOf<String?>(null) }
 
-    fun say(msg: String) { log = (listOf(msg) + log).take(30) }
+    var snackCount by remember { mutableStateOf(0) }
+    var snackText by remember { mutableStateOf<String?>(null) }
+    fun say(msg: String, notify: Boolean = true) {
+        log = (listOf(msg) + log).take(30)
+        if (notify) { snackText = msg; snackCount++ }
+    }
     fun refresh() {
         entries = registry.list()
         // Never reopen an account that was just removed (that would recreate its database).
@@ -121,16 +149,108 @@ fun ConnectionScreen(registry: AccountRegistry, incomingLink: String?, onLinkHan
         scope.launch {
             busy = true
             try {
-                say("✓ " + withContext(Dispatchers.IO) { block() })
+                say(withContext(Dispatchers.IO) { block() }, notify = label !in QuietLabels)
             } catch (e: ApiClient.ApiError) {
-                say("✗ $label: ${e.message}")
+                say("$label failed: ${e.message}")
             } catch (e: Exception) {
-                say("✗ $label: ${e.javaClass.simpleName}: ${e.message}" + (e.cause?.let { " ← ${it.message}" } ?: ""))
+                say("$label failed: ${e.javaClass.simpleName}: ${e.message}" + (e.cause?.let { " (${it.message})" } ?: ""))
             } finally {
                 busy = false
                 refresh()
             }
         }
+    }
+
+    /**
+     * Fetches the policy and accepts it ONLY if the admin key this phone trusts signed it, it names
+     * this server, and it isn't older than the copy we already have (no rollback to weaker settings).
+     */
+    suspend fun loadPolicy(s: AccountStore): String {
+        val acct = s.load() ?: return "No account."
+        val token = Session.token ?: return "Not signed in."
+        val client = ApiClient(acct, s)
+        val dto = client.policy(token)
+        val statement = dto.statement
+        val signature = dto.signature
+        if (statement == null || signature == null) {
+            policy = s.localPolicy() ?: OrgPolicy.DEFAULT
+            return "No policy published yet: using the safe defaults."
+        }
+        val admin = client.org(token).people.firstOrNull { it.role == "admin" && it.identityKey != null }
+            ?: error("Policy present but the admin has no signing key")
+        val adminKey = admin.identityKey!!
+        if (s.trustedAdminKey() == null) s.rememberAdminKey(Membership.keySha256(adminKey)) // trust on first use
+        require(Membership.keySha256(adminKey) == s.trustedAdminKey()) { "Policy REJECTED: the admin key changed since this phone first saw it" }
+        require(Membership.verify(adminKey, statement, signature)) { "Policy REJECTED: the admin's signature doesn't match" }
+        val (p, server) = OrgPolicy.parse(statement)
+        require(server == acct.serverUrl) { "Policy REJECTED: it is for another server" }
+        val local = s.localPolicy()
+        require(local == null || p.version >= local.version) { "Policy REJECTED: v${p.version} is older than v${local?.version} already on this phone" }
+        val changed = local?.version != p.version
+        s.saveLocalPolicy(statement)
+        policy = p
+        return if (changed) "Policy v${p.version} verified (signed by the admin) and applied." else "Policy v${p.version} unchanged."
+    }
+
+    fun runDeviceCheck(s: AccountStore) = task("Device check") {
+        val acct = s.load() ?: error("No account")
+        val r = DeviceAttestation.run(ApiClient(acct, s), Session.token ?: error("Not signed in"))
+        report = r
+        s.audit(if (r.ok) "device_check_passed" else "device_check_failed", r.checks.filter { !it.ok }.joinToString { it.name }.ifEmpty { "all checks" })
+        if (r.ok) "Device check passed (verified by the server against Google's attestation roots)."
+        else "Device check FAILED: " + r.checks.filter { !it.ok }.joinToString { "${it.name}: ${it.detail}" }
+    }
+
+    // Policy: reported events go to this account's audit log; the gate uses the verified policy.
+    LaunchedEffect(store) {
+        val s = store
+        PolicyGate.reporter = if (s == null) null else { what: String -> runCatching { s.audit(what, "this phone") }; Unit }
+    }
+    LaunchedEffect(policy) { PolicyGate.policy = policy }
+
+    // Screen capture: enforce = FLAG_SECURE (screenshots and mirroring show black); report = allowed but logged.
+    val activity = context as? Activity
+    // Only while signed in: the sign-in / setup screens show no company data.
+    DisposableEffect(policy.screenCapture, store, signedIn) {
+        val window = activity?.window
+        if (signedIn && policy.screenCapture == OrgPolicy.ENFORCE) window?.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        else window?.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        var callback: Any? = null
+        if (Build.VERSION.SDK_INT >= 34 && activity != null && store != null && signedIn && policy.screenCapture == OrgPolicy.REPORT) {
+            val cb = Activity.ScreenCaptureCallback { runCatching { store.audit("would_have_blocked_screenshot", "this phone") } }
+            activity.registerScreenCaptureCallback(activity.mainExecutor, cb)
+            callback = cb
+        }
+        onDispose {
+            if (Build.VERSION.SDK_INT >= 34 && callback != null) activity?.unregisterScreenCaptureCallback(callback as Activity.ScreenCaptureCallback)
+        }
+    }
+
+    // After sign-in (and whenever the organisation changes): load + verify the policy.
+    LaunchedEffect(store, signedIn, orgTick) {
+        val s = store ?: return@LaunchedEffect
+        if (!signedIn) return@LaunchedEffect
+        try {
+            // Whatever tab is open: make sure this account's signing key exists and the server knows it
+            // (needed before the admin can approve you), and learn the approval state.
+            withContext(Dispatchers.IO) {
+                val acct = s.load() ?: return@withContext
+                val client = ApiClient(acct, s)
+                val me = client.me(Session.token ?: return@withContext)
+                val local = s.signingKey.createIfMissing()
+                if (me.identityKey == null) client.registerIdentity(Session.token ?: return@withContext, local)
+                membership = me.membership
+            }
+            val msg = withContext(Dispatchers.IO) { loadPolicy(s) }
+            if (!msg.endsWith("unchanged.")) say(msg)
+        } catch (e: Exception) {
+            say("Policy failed: ${e.message}")
+        }
+    }
+    // Once per sign-in: prove to the server what this phone is.
+    LaunchedEffect(store, signedIn) {
+        val s = store ?: return@LaunchedEffect
+        if (signedIn) runDeviceCheck(s)
     }
 
     // Live, content-free events from the server while the app is open; reconnects after 5 s if dropped.
@@ -163,8 +283,102 @@ fun ConnectionScreen(registry: AccountRegistry, incomingLink: String?, onLinkHan
         }
     }
 
+    fun removeAccount(s: AccountStore) {
+        val id = s.accountId
+        task("Remove") {
+            s.destroy()
+            registry.remove(id)
+            withContext(Dispatchers.Main) { switchTo(registry.activeId) }
+            "Removed the account from this phone: its keys and encrypted database are destroyed."
+        }
+    }
+
     val activeEntry = entries.firstOrNull { it.id == activeId }
     val stripe = activeEntry?.let { accountColor(it.colorIndex) } ?: Color.Gray
+
+    val acctNow = account
+    val home = store != null && acctNow != null && acctNow.email != null && signedIn && lockedError == null && incomingLink == null
+    if (home) {
+        val s = store!!
+        val acct = acctNow!!
+        val isAdmin = (Session.user?.role ?: acct.role) == "admin"
+        val api = { ApiClient(s.load() ?: acct, s) }
+        val token = Session.token ?: ""
+        val run: (String, suspend () -> String) -> Unit = { label, block -> task(label, block) }
+        MainShell(
+            entries = entries,
+            activeId = activeId,
+            busy = busy,
+            live = live,
+            latestMessage = snackText,
+            messageCount = snackCount,
+            onSwitchAccount = { id -> switchTo(id); say("Switched to ${registry.list().firstOrNull { it.id == id }?.label}") },
+        ) { tab ->
+            when (tab) {
+                Tab.TASKS -> TasksSection(
+                    store = s, serverUrl = acct.serverUrl, api = api, token = token, refreshTick = taskTick,
+                    accountLabel = activeEntry?.label ?: "", busy = busy, run = run,
+                )
+                Tab.GROUPS -> GroupsSection(
+                    store = s, serverUrl = acct.serverUrl, api = api, token = token, refreshTick = groupTick, busy = busy, run = run,
+                )
+                Tab.TEAM -> OrgSection(
+                    store = s, serverUrl = acct.serverUrl, api = api, token = token, refreshTick = orgTick, busy = busy, run = run,
+                )
+                Tab.ASSISTANT -> AssistantScreen(api = api, token = token)
+                Tab.ACCOUNT -> AccountScreen(
+                    email = Session.user?.email ?: acct.email ?: "",
+                    role = Session.user?.role ?: acct.role ?: "?",
+                    membership = membership,
+                    serverUrl = acct.serverUrl,
+                    accountColor = stripe,
+                    device = status,
+                    policy = policy,
+                    report = report,
+                    entries = entries,
+                    activeId = activeId,
+                    activity = log,
+                    busy = busy,
+                    onCheckSession = {
+                        task("Check") {
+                            val client = ApiClient(acct, s)
+                            val me = try {
+                                client.me(Session.token ?: error("Not signed in"))
+                            } catch (e: ApiClient.ApiError) {
+                                if (e.httpStatus == 401) s.endSession() // expired or ended on the server
+                                throw e
+                            }
+                            val hs = client.lastHandshake
+                            "Server confirms: ${me.email} (${me.role}) over ${hs?.tlsVersion?.javaName} " +
+                                "${hs?.cipherSuite?.javaName}, session tied to this account's certificate."
+                        }
+                    },
+                    onSignOut = {
+                        task("Sign out") {
+                            Session.token?.let { runCatching { ApiClient(acct, s).logout(it) } }
+                            s.audit("logout", "this phone")
+                            s.endSession()
+                            "Signed out."
+                        }
+                    },
+                    onDeviceCheck = { runDeviceCheck(s) },
+                    onSwitchAccount = { id -> switchTo(id) },
+                    onRemoveAccount = { removeAccount(s) },
+                    admin = if (!isAdmin) null else {
+                        {
+                            AdminSection(
+                                store = s, serverUrl = acct.serverUrl, api = api, token = token, current = policy,
+                                lastReport = report, busy = busy, run = run, onPublished = { loadPolicy(s) },
+                            )
+                        }
+                    },
+                    availability = { AvailabilitySection(api = api, token = token, busy = busy, run = run) },
+                    audit = { AuditSection(store = s, api = api, token = token, isAdmin = isAdmin, busy = busy, run = run) },
+                )
+            }
+        }
+        return
+    }
 
     Column(Modifier.fillMaxSize().safeDrawingPadding()) {
         Box(Modifier.fillMaxWidth().height(6.dp).background(stripe))
@@ -172,9 +386,10 @@ fun ConnectionScreen(registry: AccountRegistry, incomingLink: String?, onLinkHan
             Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("SecureTasks", style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f))
-                if (signedIn) Text(if (live) "● live" else "○ offline", color = if (live) Color(0xFF2E7D32) else Color.Gray)
+            Column(Modifier.padding(top = 12.dp, bottom = 4.dp)) {
+                Text("SecureTasks", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
+                Text("End-to-end encrypted tasks on your company's own server", style = MaterialTheme.typography.bodyMedium,
+                    color = tone.muted)
             }
 
             AccountBar(entries, activeId, busy) { id -> switchTo(id); say("Switched to ${registry.list().firstOrNull { it.id == id }?.label}") }
@@ -187,7 +402,7 @@ fun ConnectionScreen(registry: AccountRegistry, incomingLink: String?, onLinkHan
                         val entry = registry.add(label = "new · ${link.serverHost}")
                         AccountStore(context, entry.id).saveEnrollment(link)
                         switchTo(entry.id)
-                        say("✓ Added an account slot for ${link.serverUrl}. Create or move your account below.")
+                        say("Added an account slot for ${link.serverUrl}. Create or move your account below.")
                         onLinkHandled()
                     },
                     onDismiss = onLinkHandled,
@@ -196,6 +411,14 @@ fun ConnectionScreen(registry: AccountRegistry, incomingLink: String?, onLinkHan
 
             val acct = account
             when {
+                lockedError != null -> Card(Modifier.fillMaxWidth()) {
+                    Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text("Account locked", style = MaterialTheme.typography.titleMedium)
+                        Text(lockedError ?: "")
+                        AppButton(onClick = { openAttempt++ }) { Text("Try again") }
+                    }
+                }
+
                 store == null || acct == null -> Text(
                     "No accounts on this phone yet. On the laptop run infra/scripts/install.sh and open the " +
                         "link it prints (adb command or QR code), or open an invite link from an email.",
@@ -252,93 +475,21 @@ fun ConnectionScreen(registry: AccountRegistry, incomingLink: String?, onLinkHan
                     },
                 )
 
-                else -> {
-                    HomeCard(
-                        email = Session.user?.email ?: acct.email ?: "",
-                        role = Session.user?.role ?: acct.role ?: "?",
-                        busy = busy,
-                        onCheck = {
-                            task("Check") {
-                                val api = ApiClient(acct, store)
-                                val me = try {
-                                    api.me(Session.token ?: error("Not signed in"))
-                                } catch (e: ApiClient.ApiError) {
-                                    if (e.httpStatus == 401) store.endSession() // expired or ended on the server
-                                    throw e
-                                }
-                                val hs = api.lastHandshake
-                                "Server confirms: ${me.email} (${me.role}) over ${hs?.tlsVersion?.javaName} " +
-                                    "${hs?.cipherSuite?.javaName}, session tied to this account's certificate."
-                            }
-                        },
-                        onSignOut = {
-                            task("Sign out") {
-                                Session.token?.let { runCatching { ApiClient(acct, store).logout(it) } }
-                                store.audit("logout", "this phone")
-                                store.endSession()
-                                "Signed out."
-                            }
-                        },
-                    )
-                    TasksSection(
-                        store = store,
-                        serverUrl = acct.serverUrl,
-                        api = { ApiClient(store.load() ?: acct, store) },
-                        token = Session.token ?: "",
-                        refreshTick = taskTick,
-                        accountLabel = activeEntry?.label ?: "",
-                        busy = busy,
-                        run = { label, block -> task(label, block) },
-                    )
-                    GroupsSection(
-                        store = store,
-                        serverUrl = acct.serverUrl,
-                        api = { ApiClient(store.load() ?: acct, store) },
-                        token = Session.token ?: "",
-                        refreshTick = groupTick,
-                        busy = busy,
-                        run = { label, block -> task(label, block) },
-                    )
-                    AuditSection(
-                        store = store,
-                        api = { ApiClient(store.load() ?: acct, store) },
-                        token = Session.token ?: "",
-                        isAdmin = (Session.user?.role ?: acct.role) == "admin",
-                        busy = busy,
-                        run = { label, block -> task(label, block) },
-                    )
-                    OrgSection(
-                        store = store,
-                        serverUrl = acct.serverUrl,
-                        api = { ApiClient(store.load() ?: acct, store) },
-                        token = Session.token ?: "",
-                        refreshTick = orgTick,
-                        busy = busy,
-                        run = { label, block -> task(label, block) },
-                    )
-                }
+                else -> {} // signed in: shown by MainShell below
             }
 
             if (store != null) {
-                OutlinedButton(
+                SoftButton(
                     enabled = !busy,
-                    onClick = {
-                        val id = store.accountId
-                        task("Remove") {
-                            store.destroy()
-                            registry.remove(id)
-                            withContext(Dispatchers.Main) { switchTo(registry.activeId) }
-                            "Removed the account from this phone: its keys and encrypted database are destroyed."
-                        }
-                    },
+                    onClick = { removeAccount(store) },
                     modifier = Modifier.fillMaxWidth(),
                 ) { Text("Remove this account from the phone") }
             }
 
-            StatusCard(status, account)
-
-            HorizontalDivider()
-            log.forEach { Text(it, fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.bodySmall) }
+            if (log.isNotEmpty()) {
+                HorizontalDivider()
+                log.take(8).forEach { Text(it, fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.bodySmall) }
+            }
         }
     }
 }
@@ -352,9 +503,9 @@ private fun AccountBar(entries: List<AccountRegistry.Entry>, activeId: String?, 
         entries.forEach { e ->
             val color = accountColor(e.colorIndex)
             if (e.id == activeId) {
-                Button(onClick = {}, colors = ButtonDefaults.buttonColors(containerColor = color)) { Text(e.label) }
+                AppButton(onClick = {}, colors = ButtonDefaults.buttonColors(containerColor = color)) { Text(e.label) }
             } else {
-                OutlinedButton(enabled = !busy, onClick = { onSelect(e.id) }) { Text(e.label, color = color) }
+                SoftButton(enabled = !busy, onClick = { onSelect(e.id) }) { Text(e.label, color = color) }
             }
         }
     }
@@ -400,7 +551,7 @@ private fun RegisterCard(
                 modifier = Modifier.fillMaxWidth(),
             )
             if (enrollmentId == null) {
-                Button(
+                AppButton(
                     enabled = !busy && email.isNotBlank() && password.length >= Protocol.MIN_PASSWORD_LENGTH,
                     onClick = { onSendCode(email.trim(), password, setupCode.trim()) { enrollmentId = it } },
                     modifier = Modifier.fillMaxWidth(),
@@ -414,11 +565,11 @@ private fun RegisterCard(
                     modifier = Modifier.fillMaxWidth(),
                 )
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Button(
+                    AppButton(
                         enabled = !busy && code.length == 6,
                         onClick = { onConfirm(enrollmentId!!, code, password) },
                     ) { Text("Confirm") }
-                    OutlinedButton(enabled = !busy, onClick = { enrollmentId = null; code = "" }) { Text("Start over") }
+                    SoftButton(enabled = !busy, onClick = { enrollmentId = null; code = "" }) { Text("Start over") }
                 }
             }
         }
@@ -439,25 +590,11 @@ private fun LoginCard(email: String, busy: Boolean, onLogin: (String) -> Unit) {
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
                 modifier = Modifier.fillMaxWidth(),
             )
-            Button(
+            AppButton(
                 enabled = !busy && password.isNotEmpty(),
                 onClick = { onLogin(password); password = "" },
                 modifier = Modifier.fillMaxWidth(),
             ) { Text("Sign in") }
-        }
-    }
-}
-
-@Composable
-private fun HomeCard(email: String, role: String, busy: Boolean, onCheck: () -> Unit, onSignOut: () -> Unit) {
-    Card(Modifier.fillMaxWidth()) {
-        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text("Signed in", style = MaterialTheme.typography.titleMedium)
-            Text("$email · $role")
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Button(enabled = !busy, onClick = onCheck) { Text("Check session") }
-                OutlinedButton(enabled = !busy, onClick = onSignOut) { Text("Sign out") }
-            }
         }
     }
 }
@@ -478,31 +615,14 @@ private fun EnrollmentPrompt(raw: String, onAccept: (EnrollmentLink) -> Unit, on
                 if (link.inviteToken != null) Text("This link comes with an invite.", style = MaterialTheme.typography.bodySmall)
             }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                if (link != null) Button(onClick = { onAccept(link) }) { Text("Trust and add account") }
-                OutlinedButton(onClick = onDismiss) { Text("Dismiss") }
+                if (link != null) AppButton(onClick = { onAccept(link) }) { Text("Trust and add account") }
+                SoftButton(onClick = onDismiss) { Text("Dismiss") }
             }
         }
     }
 }
 
-@Composable
-private fun StatusCard(s: DeviceStatus, account: AccountStore.Account?) {
-    Card(Modifier.fillMaxWidth()) {
-        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            Text("Security status (this account)", style = MaterialTheme.typography.titleSmall)
-            Text("Server: ${account?.serverUrl ?: "—"}")
-            Text("Account: ${account?.email?.let { "$it (${account.role})" } ?: "—"}")
-            Text("Account key: ${s.keyLocation ?: "none yet"}")
-            Text("Account certificate: ${s.certSummary ?: "none yet"}")
-            Text("Local database: encrypted (SQLCipher), key in ${s.dbKeyLocation ?: "—"}, only while unlocked")
-            Text("StrongBox on this phone: ${if (s.strongBox) "available" else "not available"}")
-            Text("USB debugging: ${if (s.adbEnabled) "ON (fine for development)" else "off"}")
-            Text("Security patch: ${s.patch}")
-        }
-    }
-}
-
-private data class DeviceStatus(
+data class DeviceStatus(
     val keyLocation: String?,
     val certSummary: String?,
     val dbKeyLocation: String?,
@@ -527,3 +647,6 @@ private data class DeviceStatus(
         }
     }
 }
+
+/** Automatic refreshes: written to the activity list, but no pop-up message. */
+private val QuietLabels = setOf("Live update", "Refresh tasks", "Refresh groups", "Refresh", "Admin: users", "Policy")

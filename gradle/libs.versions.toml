@@ -4,6 +4,8 @@ agp = "9.5.3"
 kotlin = "2.4.21"
 composeBom = "2026.11.01"
 activityCompose = "1.13.0"
+# Material icons are no longer released (last: 1.7.8) but work with newer Compose.
+materialIcons = "1.7.8"
 okhttp = "5.4.0"
 bouncycastle = "1.87"
 sqlcipher = "4.18.0"
@@ -24,6 +26,7 @@ work = "2.12.0"
 compose-bom = { module = "androidx.compose:compose-bom", version.ref = "composeBom" }
 compose-ui = { module = "androidx.compose.ui:ui" }
 compose-material3 = { module = "androidx.compose.material3:material3" }
+compose-material-icons = { module = "androidx.compose.material:material-icons-core", version.ref = "materialIcons" }
 activity-compose = { module = "androidx.activity:activity-compose", version.ref = "activityCompose" }
 okhttp = { module = "com.squareup.okhttp3:okhttp", version.ref = "okhttp" }
 bouncycastle-prov = { module = "org.bouncycastle:bcprov-jdk18on", version.ref = "bouncycastle" }

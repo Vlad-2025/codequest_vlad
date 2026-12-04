@@ -1,16 +1,20 @@
 package dev.securetasks.app.ui
 
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.width
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.material3.Button
 import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -40,9 +44,6 @@ import java.text.DateFormat
 import java.util.Base64
 import java.util.Date
 
-private val Good = Color(0xFF2E7D32)
-private val Wait = Color(0xFF8D6E00)
-private val Bad = Color(0xFFC62828)
 
 /**
  * Organisation screen parts: my membership, approvals waiting for me, invites, and people.
@@ -113,30 +114,30 @@ fun OrgSection(
 
     // ---------------------------------------------------------------- my membership
     val myId = Session.user?.id
-    Card(Modifier.fillMaxWidth()) {
-        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+    Card(Modifier.fillMaxWidth(), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLowest)) {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Text("Your membership", style = MaterialTheme.typography.titleMedium)
             when (val v = myId?.let { verdicts[it] }) {
-                is Membership.Verdict.Verified -> Text(
-                    if (v.chain.isEmpty()) "✓ Admin: the root of trust" else "✓ Approved: ${v.chain.joinToString(" ← ")}",
-                    color = Good,
+                is Membership.Verdict.Verified -> StatusLine(
+                    if (v.chain.isEmpty()) "Admin: the root of trust" else "Approved: ${v.chain.joinToString(", approved by ")}",
+                    Kind.OK,
                 )
-                Membership.Verdict.Pending -> Text("⏳ Waiting for the person who invited you to approve you.", color = Wait)
-                is Membership.Verdict.Unproven -> Text("⚠ ${v.reason}", color = Bad)
-                null -> Text("…")
+                Membership.Verdict.Pending -> StatusLine("Waiting for the person who invited you to approve you.", Kind.WAIT)
+                is Membership.Verdict.Unproven -> StatusLine(v.reason, Kind.BAD)
+                null -> Text("Loading…", color = tone.muted)
             }
             myKey?.let {
                 Text("Signing key: ${store.signingKey.location() ?: "?"} · fingerprint needed for every signature")
                 Text("Your safety code: ${Membership.safetyCode(it)}", fontFamily = FontFamily.Monospace)
             }
-            keyWarning?.let { Text("⚠ $it", color = Bad) }
+            keyWarning?.let { StatusLine(it, Kind.BAD) }
             if (encKeyMissing && myId != null && verdicts[myId] is Membership.Verdict.Verified) {
                 Text(
                     "To receive tasks from others, publish your encryption key. It's signed with your fingerprint, " +
                         "so the server can't swap it for one of its own.",
                     style = MaterialTheme.typography.bodySmall,
                 )
-                Button(enabled = !busy, onClick = {
+                AppButton(enabled = !busy, onClick = {
                     reload("Publish key") { client ->
                         val bundle = Base64.getEncoder().encodeToString(store.encryptionKeys().publicBundle)
                         val statement = EncryptionKeys.statement(serverUrl, myId, bundle)
@@ -153,8 +154,8 @@ fun OrgSection(
 
     // ---------------------------------------------------------------- approvals for me
     if (waiting.isNotEmpty()) {
-        Card(Modifier.fillMaxWidth()) {
-            Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Card(Modifier.fillMaxWidth(), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLowest)) {
+            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text("Waiting for your approval", style = MaterialTheme.typography.titleMedium)
                 Text(
                     "Ask them to read their safety code to you. If it matches, approve with your fingerprint.",
@@ -165,7 +166,7 @@ fun OrgSection(
                     val rel = if (w.relationship == Relationship.SUBORDINATE) "reports to you" else if (w.relationship == Relationship.EQUAL) "your equal" else "member"
                     Text("${w.email} · $rel")
                     Text("Safety code: $code", fontFamily = FontFamily.Monospace)
-                    Button(
+                    AppButton(
                         enabled = !busy && myId != null,
                         onClick = {
                             reload("Approve") { client ->
@@ -199,8 +200,8 @@ fun OrgSection(
     var email by remember { mutableStateOf("") }
     var relationship by remember { mutableStateOf(Relationship.SUBORDINATE) }
 
-    Card(Modifier.fillMaxWidth()) {
-        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+    Card(Modifier.fillMaxWidth(), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLowest)) {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text("Invite someone", style = MaterialTheme.typography.titleMedium)
             OutlinedTextField(
                 value = email, onValueChange = { email = it }, label = { Text("Their email") },
@@ -212,7 +213,7 @@ fun OrgSection(
                 Choice("Reports to me", relationship == Relationship.SUBORDINATE) { relationship = Relationship.SUBORDINATE }
                 Choice("Equal", relationship == Relationship.EQUAL) { relationship = Relationship.EQUAL }
             }
-            Button(
+            AppButton(
                 enabled = !busy && email.isNotBlank(),
                 onClick = {
                     val target = email.trim()
@@ -232,21 +233,21 @@ fun OrgSection(
     // ---------------------------------------------------------------- invites for me
     val received = invites?.received.orEmpty()
     if (received.isNotEmpty()) {
-        Card(Modifier.fillMaxWidth()) {
-            Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Card(Modifier.fillMaxWidth(), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLowest)) {
+            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text("Invites for you", style = MaterialTheme.typography.titleMedium)
                 received.forEach { inv ->
                     val what = if (inv.relationship == Relationship.SUBORDINATE) "on their team (they'd be your manager)" else "as an equal"
                     Text("${inv.inviterEmail} invited you $what · expires ${date(inv.expiresAtMillis)}")
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Button(enabled = !busy, onClick = {
+                        AppButton(enabled = !busy, onClick = {
                             reload("Accept") {
                                 it.respondInvite(token, inv.id, accept = true)
                                 store.audit("invite_accepted_${inv.relationship}", inv.id)
                                 "Accepted ${inv.inviterEmail}'s invite."
                             }
                         }) { Text("Accept") }
-                        OutlinedButton(enabled = !busy, onClick = {
+                        SoftButton(enabled = !busy, onClick = {
                             reload("Decline") {
                                 it.respondInvite(token, inv.id, accept = false)
                                 store.audit("invite_declined", inv.id)
@@ -261,11 +262,11 @@ fun OrgSection(
     }
 
     // ---------------------------------------------------------------- people
-    Card(Modifier.fillMaxWidth()) {
-        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+    Card(Modifier.fillMaxWidth(), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLowest)) {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text("People", style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
-                OutlinedButton(enabled = !busy, onClick = { reload() }) { Text("Refresh") }
+                SoftButton(enabled = !busy, onClick = { reload() }) { Text("Refresh") }
             }
             people.forEach { p ->
                 val relation = when (p.relation) {
@@ -275,15 +276,23 @@ fun OrgSection(
                     "equal" -> "your equal"
                     else -> "—"
                 }
-                Text("${p.email} · ${p.role} · $relation")
-                when (val v = verdicts[p.id]) {
-                    is Membership.Verdict.Verified -> Text(
-                        if (v.chain.isEmpty()) "   ✓ root of trust" else "   ✓ verified · approved by ${v.chain.first()}",
-                        color = Good, style = MaterialTheme.typography.bodySmall,
-                    )
-                    Membership.Verdict.Pending -> Text("   ⏳ waiting for approval", color = Wait, style = MaterialTheme.typography.bodySmall)
-                    is Membership.Verdict.Unproven -> Text("   ⚠ not proven: ${v.reason}", color = Bad, style = MaterialTheme.typography.bodySmall)
-                    null -> {}
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp)) {
+                    Avatar(p.email, if (p.role == "admin") Palette.Navy else Palette.Steel, size = 36)
+                    Spacer(Modifier.width(12.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text(p.email, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium,
+                            maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        when (val v = verdicts[p.id]) {
+                            is Membership.Verdict.Verified -> StatusLine(
+                                if (v.chain.isEmpty()) "Root of trust" else "Verified, approved by ${v.chain.first()}", Kind.OK)
+                            Membership.Verdict.Pending -> StatusLine("Waiting for approval", Kind.WAIT)
+                            is Membership.Verdict.Unproven -> StatusLine("Not proven: ${v.reason}", Kind.BAD)
+                            null -> {}
+                        }
+                    }
+                    Spacer(Modifier.width(8.dp))
+                    Chip(if (relation == "—") p.role else relation, MaterialTheme.colorScheme.onSecondaryContainer, MaterialTheme.colorScheme.secondaryContainer)
                 }
             }
             val sent = invites?.sent.orEmpty()
@@ -301,7 +310,7 @@ fun OrgSection(
 
 @Composable
 private fun Choice(label: String, selected: Boolean, onClick: () -> Unit) {
-    if (selected) Button(onClick = onClick) { Text(label) } else OutlinedButton(onClick = onClick) { Text(label) }
+    if (selected) AppButton(onClick = onClick) { Text(label) } else SoftButton(onClick = onClick) { Text(label) }
 }
 
 private fun date(millis: Long): String = DateFormat.getDateInstance(DateFormat.MEDIUM).format(Date(millis))

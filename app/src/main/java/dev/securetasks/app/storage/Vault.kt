@@ -1,10 +1,12 @@
 package dev.securetasks.app.storage
 
+import android.app.KeyguardManager
 import android.content.Context
 import android.content.SharedPreferences
 import android.os.Build
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyInfo
+import android.security.keystore.KeyPermanentlyInvalidatedException
 import android.security.keystore.KeyProperties
 import android.util.Log
 import androidx.sqlite.db.SupportSQLiteDatabase
@@ -78,8 +80,15 @@ class Vault private constructor(accountId: String) {
             try {
                 unwrap(stored)
             } catch (e: Exception) {
-                // Key gone or invalidated (e.g. screen lock removed): the old data can't be read anymore.
-                Log.w(TAG, "Database key unusable, starting with an empty database", e)
+                // NEVER throw the data away because the key is merely unusable right now (phone locked,
+                // e.g. a background run or an app start behind the lock screen). Only a key that is
+                // really gone (or permanently invalidated, e.g. screen lock removed) means the data is lost.
+                val locked = app.getSystemService(KeyguardManager::class.java)?.isDeviceLocked == true
+                val keyGone = runCatching { !keyStore().containsAlias(wrapAlias) }.getOrDefault(false)
+                if (locked || !(keyGone || e is KeyPermanentlyInvalidatedException)) {
+                    throw VaultLockedException(e)
+                }
+                Log.w(TAG, "Database key destroyed, the old data can't be read: starting with an empty database", e)
                 runCatching { keyStore().deleteEntry(wrapAlias) }
                 app.deleteDatabase(dbName)
                 createAndStore(prefs)
@@ -246,6 +255,10 @@ class Vault private constructor(accountId: String) {
             db.execSQL("CREATE TABLE trust (name TEXT PRIMARY KEY, value TEXT NOT NULL)")
         }
     }
+
+    /** The database key can't be used right now (usually: the phone is locked). Nothing was deleted. */
+    class VaultLockedException(cause: Throwable) :
+        IllegalStateException("This account's database is locked: unlock the phone and try again.", cause)
 
     companion object {
         private const val TAG = "Vault"

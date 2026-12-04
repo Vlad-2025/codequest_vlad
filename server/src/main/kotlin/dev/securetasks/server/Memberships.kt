@@ -114,7 +114,7 @@ class Memberships(private val ds: DataSource, private val serverUrl: String) {
         }
     }
 
-    fun certify(me: UserDto, req: CertifyRequest): OkResponse {
+    fun certify(me: UserDto, req: CertifyRequest, certSha256: String?): OkResponse {
         val myId = UUID.fromString(me.id)
         val subjectId = runCatching { UUID.fromString(req.subjectId) }.getOrNull()
             ?: throw ApiException.badRequest("not_found", "Unknown person.")
@@ -122,6 +122,7 @@ class Memberships(private val ds: DataSource, private val serverUrl: String) {
             ?: throw ApiException.badRequest("bad_statement", "Malformed approval.")
 
         ds.tx { c ->
+            PolicyService.requireAttestedDevice(c, certSha256, me, "member_approve")
             data class Subject(val email: String, val key: ByteArray?, val membership: String)
             val subject = c.prepareStatement("SELECT email, identity_key, membership FROM users WHERE id = ? FOR UPDATE").use { ps ->
                 ps.setObject(1, subjectId)

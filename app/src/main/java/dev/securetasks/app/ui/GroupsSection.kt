@@ -1,15 +1,20 @@
 package dev.securetasks.app.ui
 
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.width
+import androidx.compose.material3.TextButton
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
-import androidx.compose.material3.Button
 import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -33,8 +38,6 @@ import dev.securetasks.shared.PersonDto
 import dev.securetasks.shared.TaskActions
 import java.util.UUID
 
-private val GOk = Color(0xFF2E7D32)
-private val GBad = Color(0xFFC62828)
 
 /**
  * Groups: create one (you become its leader); as leader add people, set roles (sub-leader /
@@ -86,76 +89,92 @@ fun GroupsSection(
 
     var newName by remember { mutableStateOf("") }
 
-    Card(Modifier.fillMaxWidth()) {
-        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("Groups", style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
-                OutlinedButton(enabled = !busy, onClick = { reload() }) { Text("Refresh") }
-            }
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedTextField(newName, { newName = it.replace("\n", "") }, label = { Text("New group name") },
-                    singleLine = true, modifier = Modifier.weight(1f))
-                Button(enabled = !busy && newName.isNotBlank() && myId != null, onClick = {
-                    val name = newName.trim()
-                    reload("Create group") { client ->
-                        sign(client, UUID.randomUUID().toString(), Groups.CREATE, myId!!, Groups.LEADER, name, "Create group \"$name\"")
-                        newName = ""
-                        "Created group \"$name\": you're its leader."
-                    }
-                }) { Text("Create") }
-            }
+    SectionCard("New group", "You become its leader; every membership is signed by you",
+        action = { TextButton(enabled = !busy, onClick = { reload() }) { Text("Refresh") } }) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedTextField(newName, { newName = it.replace("\n", "") }, label = { Text("Group name") },
+                singleLine = true, modifier = Modifier.weight(1f))
+            AppButton(enabled = !busy && newName.isNotBlank() && myId != null, onClick = {
+                val name = newName.trim()
+                reload("Create group") { client ->
+                    sign(client, UUID.randomUUID().toString(), Groups.CREATE, myId!!, Groups.LEADER, name, "Create group \"$name\"")
+                    newName = ""
+                    "Created group \"$name\": you're its leader."
+                }
+            }) { Text("Create") }
+        }
+    }
 
-            groups.forEach { g ->
-                HorizontalDivider()
-                val iAmLeader = g.leaderId == myId
-                val problems = g.members.mapNotNull { m -> Groups.checkMember(g, m, people, serverUrl)?.let { m.userId to it } }.toMap()
-                Text("${g.name} · led by ${email(g.leaderId)} · ${g.members.size} people", style = MaterialTheme.typography.titleSmall)
-                g.members.sortedBy { listOf(Groups.LEADER, Groups.SUB_LEADER, Groups.MEMBER).indexOf(it.role) }.forEach { m ->
-                    val p = problems[m.userId]
-                    Text(
-                        "   ${email(m.userId)} · ${roleLabel(m.role)} · " + (if (p == null) "🔒 ✓ signed by leader" else "⚠ $p"),
-                        color = if (p == null) GOk else GBad, style = MaterialTheme.typography.bodySmall,
-                    )
-                    if (iAmLeader && managing == g.id && m.userId != g.leaderId) {
-                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            val newRole = if (m.role == Groups.SUB_LEADER) Groups.MEMBER else Groups.SUB_LEADER
-                            OutlinedButton(enabled = !busy, onClick = {
-                                reload("Role") { client ->
-                                    sign(client, g.id, Groups.ROLE, m.userId, newRole, "-", "Make ${email(m.userId)} ${roleLabel(newRole)}")
-                                    "${email(m.userId)} is now ${roleLabel(newRole)} in ${g.name}."
-                                }
-                            }) { Text("Make ${roleLabel(newRole)}") }
-                            OutlinedButton(enabled = !busy, onClick = {
-                                reload("Remove") { client ->
-                                    sign(client, g.id, Groups.REMOVE, m.userId, m.role, "-", "Remove ${email(m.userId)} from ${g.name}")
-                                    "Removed ${email(m.userId)}: they lost the keys of tasks they had through ${g.name}."
-                                }
-                            }) { Text("Remove") }
-                        }
+    if (groups.isEmpty()) Text("No groups yet.", color = tone.muted, modifier = Modifier.padding(8.dp))
+
+    groups.forEach { g ->
+        val iAmLeader = g.leaderId == myId
+        val problems = g.members.mapNotNull { m -> Groups.checkMember(g, m, people, serverUrl)?.let { m.userId to it } }.toMap()
+        SectionCard(g.name, "Led by ${email(g.leaderId)} · ${g.members.size} ${if (g.members.size == 1) "person" else "people"}") {
+            g.members.sortedBy { listOf(Groups.LEADER, Groups.SUB_LEADER, Groups.MEMBER).indexOf(it.role) }.forEach { m ->
+                val p = problems[m.userId]
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp)) {
+                    Avatar(email(m.userId), if (m.role == Groups.LEADER) Palette.Navy else Palette.Steel, size = 36)
+                    Spacer(Modifier.width(12.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text(email(m.userId), style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium,
+                            maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        if (p == null) StatusLine("Membership signed by the leader", Kind.LOCKED) else StatusLine(p, Kind.BAD)
+                    }
+                    Spacer(Modifier.width(8.dp))
+                    when (m.role) {
+                        Groups.LEADER -> Chip("Leader", MaterialTheme.colorScheme.onPrimary, MaterialTheme.colorScheme.primary)
+                        Groups.SUB_LEADER -> Chip("Sub-leader", MaterialTheme.colorScheme.onSecondaryContainer, MaterialTheme.colorScheme.secondaryContainer)
+                        else -> Chip("Member", tone.muted, MaterialTheme.colorScheme.surfaceContainer)
                     }
                 }
-                if (iAmLeader) {
-                    if (managing != g.id) {
-                        OutlinedButton(enabled = !busy, onClick = { managing = g.id }) { Text("Manage members") }
-                    } else {
-                        val inGroup = g.members.map { it.userId }.toSet()
-                        val candidates = people.values.filter {
-                            it.id !in inGroup && it.id in verified && EncryptionKeys.isAuthentic(it, serverUrl)
-                        }
-                        if (candidates.isEmpty()) {
-                            Text("Nobody to add: people must be approved and have published their encryption key.",
-                                style = MaterialTheme.typography.bodySmall)
-                        }
-                        candidates.forEach { c ->
-                            OutlinedButton(enabled = !busy, onClick = {
+                if (iAmLeader && managing == g.id && m.userId != g.leaderId) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(start = 48.dp, bottom = 6.dp)) {
+                        val newRole = if (m.role == Groups.SUB_LEADER) Groups.MEMBER else Groups.SUB_LEADER
+                        SoftButton(enabled = !busy, onClick = {
+                            reload("Role") { client ->
+                                sign(client, g.id, Groups.ROLE, m.userId, newRole, "-", "Make ${email(m.userId)} ${roleLabel(newRole)}")
+                                "${email(m.userId)} is now ${roleLabel(newRole)} in ${g.name}."
+                            }
+                        }) { Text("Make ${roleLabel(newRole)}") }
+                        SoftButton(enabled = !busy, colors = dangerColors(), onClick = {
+                            reload("Remove") { client ->
+                                sign(client, g.id, Groups.REMOVE, m.userId, m.role, "-", "Remove ${email(m.userId)} from ${g.name}")
+                                "Removed ${email(m.userId)}: they lost the keys of tasks they had through ${g.name}."
+                            }
+                        }) { Text("Remove") }
+                    }
+                }
+            }
+            if (iAmLeader) {
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                if (managing != g.id) {
+                    SoftButton(enabled = !busy, onClick = { managing = g.id }, modifier = Modifier.fillMaxWidth()) { Text("Manage members") }
+                } else {
+                    val inGroup = g.members.map { it.userId }.toSet()
+                    val candidates = people.values.filter {
+                        it.id !in inGroup && it.id in verified && EncryptionKeys.isAuthentic(it, serverUrl)
+                    }
+                    Text("Add people", style = MaterialTheme.typography.labelLarge)
+                    if (candidates.isEmpty()) {
+                        Text("Nobody to add: people must be approved and have published their encryption key.",
+                            style = MaterialTheme.typography.bodySmall, color = tone.muted)
+                    }
+                    candidates.forEach { c ->
+                        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                            Avatar(c.email, Palette.Stone, size = 28)
+                            Spacer(Modifier.width(12.dp))
+                            Text(c.email, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            TextButton(enabled = !busy, onClick = {
                                 reload("Add member") { client ->
                                     sign(client, g.id, Groups.ADD, c.id, Groups.MEMBER, "-", "Add ${c.email} to ${g.name}")
                                     "Added ${c.email} to ${g.name}."
                                 }
-                            }, modifier = Modifier.fillMaxWidth()) { Text("Add ${c.email}") }
+                            }) { Text("Add") }
                         }
-                        OutlinedButton(onClick = { managing = null }) { Text("Done") }
                     }
+                    AppButton(onClick = { managing = null }, modifier = Modifier.fillMaxWidth()) { Text("Done") }
                 }
             }
         }

@@ -1,5 +1,10 @@
 package dev.securetasks.server
 
+import dev.securetasks.shared.AssistantRequest
+import dev.securetasks.shared.AttestationRequest
+import dev.securetasks.shared.BusyBlockDto
+import dev.securetasks.shared.IdRequest
+import dev.securetasks.shared.WorkHoursDto
 import dev.securetasks.shared.CertifyRequest
 import dev.securetasks.shared.CreateInviteRequest
 import dev.securetasks.shared.EnrollFinishRequest
@@ -10,6 +15,7 @@ import dev.securetasks.shared.HealthResponse
 import dev.securetasks.shared.LoginRequest
 import dev.securetasks.shared.OkResponse
 import dev.securetasks.shared.Protocol
+import dev.securetasks.shared.PublishPolicyRequest
 import dev.securetasks.shared.RegisterEncryptionKeyRequest
 import dev.securetasks.shared.RegisterIdentityRequest
 import dev.securetasks.shared.TaskActionRequest
@@ -33,9 +39,9 @@ import io.ktor.server.routing.post
 import io.ktor.server.routing.route
 import io.ktor.server.routing.routing
 import io.ktor.server.websocket.WebSockets
-import io.ktor.server.websocket.webSocket
-import io.ktor.server.websocket.timeout
 import io.ktor.server.websocket.pingPeriod
+import io.ktor.server.websocket.timeout
+import io.ktor.server.websocket.webSocket
 import io.ktor.websocket.CloseReason
 import io.ktor.websocket.close
 import kotlin.time.Duration.Companion.seconds
@@ -75,7 +81,11 @@ private fun ApplicationCall.bearerToken(): String? =
         ?.takeIf { it.startsWith("Bearer ") }
         ?.removePrefix("Bearer ")?.trim()?.takeIf { it.isNotEmpty() }
 
-fun Application.module(ds: DataSource, accounts: Accounts, org: Org, memberships: Memberships, tasks: Tasks, groups: GroupService) {
+fun Application.module(
+    ds: DataSource, accounts: Accounts, org: Org, memberships: Memberships, tasks: Tasks, groups: GroupService,
+    policies: PolicyService, attestation: Attestation, dashboard: Dashboard,
+    availability: Availability, assistant: Assistant,
+) {
 
     /** The signed-in user: valid session token AND the certificate it was issued to. */
     suspend fun ApplicationCall.user(): UserDto {
@@ -107,6 +117,9 @@ fun Application.module(ds: DataSource, accounts: Accounts, org: Org, memberships
     }
 
     routing {
+        // Laptop-only, read-only web dashboard (https://localhost:8444/dashboard).
+        dashboard.routes(this)
+
         route(Protocol.API_PREFIX) {
 
             // ---- open to phones without a certificate yet (TLS 1.3 still required by Caddy)
@@ -215,7 +228,8 @@ fun Application.module(ds: DataSource, accounts: Accounts, org: Org, memberships
             post("/approvals") {
                 val me = call.user()
                 val req = call.receive<CertifyRequest>()
-                call.respond(withContext(Dispatchers.IO) { memberships.certify(me, req) })
+                val fp = call.clientCert()
+                call.respond(withContext(Dispatchers.IO) { memberships.certify(me, req, fp) })
             }
 
             // ---- audit log (milestone 4b)
@@ -247,6 +261,67 @@ fun Application.module(ds: DataSource, accounts: Accounts, org: Org, memberships
                 }
             }
 
+            // ---- policy, attestation, admin (milestone 10)
+
+            get("/policy") {
+                call.user()
+                call.respond(withContext(Dispatchers.IO) { policies.get() })
+            }
+
+            post("/policy") {
+                val me = call.user()
+                val req = call.receive<PublishPolicyRequest>()
+                call.respond(withContext(Dispatchers.IO) { policies.publish(me, req) })
+            }
+
+            get("/attestation/challenge") {
+                val me = call.user()
+                call.respond(withContext(Dispatchers.IO) { attestation.challenge(me) })
+            }
+
+            post("/attestation") {
+                val me = call.user()
+                val req = call.receive<AttestationRequest>()
+                val fp = call.clientCert()
+                call.respond(withContext(Dispatchers.IO) { attestation.verify(me, fp, req.chainPem) })
+            }
+
+            // ---- availability + assistant
+
+            get("/availability/me") {
+                val me = call.user()
+                call.respond(withContext(Dispatchers.IO) { availability.mine(me) })
+            }
+            post("/availability/hours") {
+                val me = call.user()
+                val req = call.receive<WorkHoursDto>()
+                call.respond(withContext(Dispatchers.IO) { availability.setHours(me, req) })
+            }
+            post("/availability/blocks") {
+                val me = call.user()
+                val req = call.receive<BusyBlockDto>()
+                call.respond(withContext(Dispatchers.IO) { availability.addBlock(me, req) })
+            }
+            post("/availability/blocks/delete") {
+                val me = call.user()
+                val req = call.receive<IdRequest>()
+                call.respond(withContext(Dispatchers.IO) { availability.deleteBlock(me, req.id) })
+            }
+            get("/assistant/status") {
+                call.user()
+                call.respond(withContext(Dispatchers.IO) { assistant.status() })
+            }
+            post("/assistant/chat") {
+                val me = call.user()
+                val req = call.receive<AssistantRequest>()
+                call.respond(withContext(Dispatchers.IO) { assistant.chat(me, req) })
+            }
+
+            get("/admin/users") {
+                val me = call.user()
+                call.respond(withContext(Dispatchers.IO) { policies.users(me) })
+            }
+
             // ---- groups (milestone 6)
 
             get("/groups") {
@@ -257,7 +332,8 @@ fun Application.module(ds: DataSource, accounts: Accounts, org: Org, memberships
             post("/groups/changes") {
                 val me = call.user()
                 val req = call.receive<GroupChangeRequest>()
-                call.respond(withContext(Dispatchers.IO) { groups.change(me, req) })
+                val fp = call.clientCert()
+                call.respond(withContext(Dispatchers.IO) { groups.change(me, req, fp) })
             }
 
             // ---- end-to-end encrypted tasks (milestone 4a)
@@ -270,7 +346,8 @@ fun Application.module(ds: DataSource, accounts: Accounts, org: Org, memberships
             post("/tasks/actions") {
                 val me = call.user()
                 val req = call.receive<TaskActionRequest>()
-                call.respond(withContext(Dispatchers.IO) { tasks.apply(me, req) })
+                val fp = call.clientCert()
+                call.respond(withContext(Dispatchers.IO) { tasks.apply(me, req, fp) })
             }
 
             post("/auth/logout") {

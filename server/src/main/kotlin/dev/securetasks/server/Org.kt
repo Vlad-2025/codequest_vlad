@@ -52,7 +52,9 @@ class Org(
         val id = UUID.randomUUID()
         val myId = UUID.fromString(me.id)
 
+        var inviteDays = INVITE_DAYS
         val invite = ds.tx { c ->
+            inviteDays = PolicyService.current(c).inviteDays
             deleteExpired(c)
             val existing = userIdByEmail(c, email)
             if (existing != null && related(c, myId, existing)) {
@@ -65,12 +67,12 @@ class Org(
             c.prepareStatement(
                 """
                 INSERT INTO invites (id, email, inviter_id, relationship, token_hash, expires_at)
-                VALUES (?, ?, ?, ?, ?, now() + interval '$INVITE_DAYS days')
+                VALUES (?, ?, ?, ?, ?, now() + make_interval(days => ?))
                 RETURNING expires_at
                 """.trimIndent(),
             ).use { ps ->
                 ps.setObject(1, id); ps.setString(2, email); ps.setObject(3, myId)
-                ps.setString(4, req.relationship); ps.setBytes(5, sha256(token))
+                ps.setString(4, req.relationship); ps.setBytes(5, sha256(token)); ps.setInt(6, inviteDays)
                 ps.executeQuery().use { rs ->
                     rs.next()
                     InviteDto(id.toString(), email, me.email, req.relationship, "pending", rs.getTimestamp(1).time)
@@ -91,7 +93,7 @@ class Org(
 
                     $link
 
-                    Then create your account with this email address. The invite expires in $INVITE_DAYS days.
+                    Then create your account with this email address. The invite expires in $inviteDays days.
                     If you didn't expect this, ignore this email.
                 """.trimIndent() + "\n",
             )

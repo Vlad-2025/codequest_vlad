@@ -1,16 +1,31 @@
 package dev.securetasks.app.ui
 
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material3.Icon
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.TextButton
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -43,9 +58,9 @@ import kotlinx.serialization.json.Json
 import java.util.Base64
 import java.util.UUID
 
-private val Ok = Color(0xFF2E7D32)
-private val Warn = Color(0xFFC62828)
-private val Muted = Color(0xFF757575)
+private val Ok: Color @Composable get() = tone.ok
+private val Warn: Color @Composable get() = tone.bad
+private val Muted: Color @Composable get() = tone.muted
 
 /** A task as shown on screen: decrypted here, with the result of checking its signatures. */
 private class ShownTask(
@@ -64,6 +79,7 @@ private class ShownTask(
  * with a fingerprint. When showing tasks the phone re-checks the latest change and every delegation
  * record, and decrypts; anything that doesn't add up is shown as ⚠ instead of being trusted.
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun TasksSection(
     store: AccountStore,
@@ -113,6 +129,7 @@ fun TasksSection(
         wrappedKeys: Map<String, String>? = null,
         target: String = "-",
         depth: Int = 0,
+        parent: String = "-",
         prompt: String,
     ) {
         val statement = TaskActions.Statement(
@@ -129,6 +146,7 @@ fun TasksSection(
             timeMillis = System.currentTimeMillis(),
             target = target,
             depth = depth,
+            parent = parent,
         ).encode()
         val signature = store.signingKey.signWithFingerprint(context, statement, prompt, "Your fingerprint signs this change")
         client.taskAction(token, TaskActionRequest(statement, signature, ciphertext, wrappedKeys))
@@ -153,16 +171,28 @@ fun TasksSection(
     var description by remember { mutableStateOf("") }
     var deadline by remember { mutableStateOf("") }
 
-    Card(Modifier.fillMaxWidth()) {
-        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text("New task", style = MaterialTheme.typography.titleMedium)
+    var composing by remember { mutableStateOf(false) }
+    if (!composing) {
+        AppButton(onClick = { composing = true }, enabled = myId != null, modifier = Modifier.fillMaxWidth()) {
+            Icon(Icons.Filled.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+            Spacer(Modifier.width(8.dp))
+            Text("New task")
+        }
+    } else Card(Modifier.fillMaxWidth(), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLowest)) {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("New task", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+                TextButton(onClick = { composing = false }) { Text("Close") }
+            }
+            Text("Encrypted on this phone before it is sent; signed with your fingerprint.",
+                style = MaterialTheme.typography.bodySmall, color = Muted)
             OutlinedTextField(title, { title = it }, label = { Text("Title") }, singleLine = true, modifier = Modifier.fillMaxWidth())
             OutlinedTextField(description, { description = it }, label = { Text("Description") }, modifier = Modifier.fillMaxWidth())
             OutlinedTextField(
                 deadline, { deadline = it }, label = { Text("Deadline (optional, e.g. 2026-12-20)") }, singleLine = true,
                 keyboardOptions = KeyboardOptions.Default, modifier = Modifier.fillMaxWidth(),
             )
-            Button(
+            AppButton(
                 enabled = !busy && title.isNotBlank() && myId != null,
                 onClick = {
                     val p = TaskPayload(title.trim(), description.trim(), deadline.trim().ifBlank { null })
@@ -178,7 +208,7 @@ fun TasksSection(
                         send(client, TaskActions.CREATE, null, id, TaskStatus.OPEN, TaskActions.contentDigest(ct), ct, wrapped,
                             prompt = "Create \"${p.title}\"")
                         store.cacheTaskKey(id, key)
-                        title = ""; description = ""; deadline = ""
+                        title = ""; description = ""; deadline = ""; composing = false
                         "Created \"${p.title}\": encrypted on this phone, signed with your fingerprint."
                     }
                 },
@@ -191,26 +221,43 @@ fun TasksSection(
     var editingId by remember { mutableStateOf<String?>(null) }
     var delegatingId by remember { mutableStateOf<String?>(null) }
     var graphId by remember { mutableStateOf<String?>(null) }
+    var splittingId by remember { mutableStateOf<String?>(null) }
+    var subTitle by remember { mutableStateOf("") }
     var editTitle by remember { mutableStateOf("") }
     var editDescription by remember { mutableStateOf("") }
     var editDeadline by remember { mutableStateOf("") }
 
-    Card(Modifier.fillMaxWidth()) {
-        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("Tasks", style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
-                OutlinedButton(enabled = !busy, onClick = { reload() }) { Text("Refresh") }
-            }
-            if (tasks.isEmpty()) Text("No tasks yet.", style = MaterialTheme.typography.bodySmall)
+    var filter by remember { mutableStateOf("active") }
+    Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically) {
+        listOf("active" to "Active", "mine" to "Created by me", "forme" to "Given to me", "done" to "Done", "all" to "All").forEach { (k, l) ->
+            FilterChip(selected = filter == k, onClick = { filter = k }, label = { Text(l) })
+        }
+        TextButton(enabled = !busy, onClick = { reload() }) { Text("Refresh") }
+    }
+    val shown = tasks.filter { t ->
+        val d = t.dto
+        val done = d.status == TaskStatus.DONE || d.autoDone
+        when (filter) {
+            "active" -> !d.deleted && !done
+            "mine" -> !d.deleted && d.creatorId == myId
+            "forme" -> !d.deleted && d.creatorId != myId
+            "done" -> !d.deleted && done
+            else -> true
+        }
+    }
+    if (shown.isEmpty()) Text(if (tasks.isEmpty()) "No tasks yet. Create one above." else "Nothing here.",
+        color = Muted, modifier = Modifier.padding(8.dp))
 
-            tasks.forEach { t ->
-                val d = t.dto
-                if (d.deleted) {
-                    Text("🗑 Deleted task · content and keys destroyed · ${if (t.problem == null) "✓ deletion signed by ${t.signedBy}" else "⚠ ${t.problem}"}",
-                        style = MaterialTheme.typography.bodySmall)
-                    return@forEach
-                }
-                HorizontalDivider()
+    shown.forEach { t ->
+        val d = t.dto
+        if (d.deleted) {
+            if (t.problem == null) StatusLine("Deleted task: content and keys destroyed, deletion signed by ${t.signedBy}", Kind.INFO)
+            else StatusLine("Deleted task: ${t.problem}", Kind.BAD)
+            return@forEach
+        }
+        Card(Modifier.fillMaxWidth(), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLowest)) {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
 
                 // Allocation chain above the card: "ceo → ana → you", plus "+N" for other branches.
                 val isCreator = d.creatorId == myId
@@ -220,37 +267,57 @@ fun TasksSection(
                 }?.depth
                 val chain = chainText(d, myId) { name(it) }
                 val maxDepth = d.edges.maxOfOrNull { it.depth } ?: 0
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("$chain · ${maxDepth} of ${Policy.MAX_DELEGATION_DEPTH} levels used", color = Muted,
-                        style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
-                    OutlinedButton(onClick = { graphId = if (graphId == d.id) null else d.id }) {
-                        Text(if (graphId == d.id) "Hide graph" else "Graph")
+                val p = t.payload
+                val shownStatus = if (d.autoDone && d.status != TaskStatus.DONE) TaskStatus.DONE else d.status
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(p?.title ?: "Encrypted task (can't decrypt on this phone)", style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+                    when (shownStatus) {
+                        TaskStatus.DONE -> Chip("Done", MaterialTheme.colorScheme.onPrimary, MaterialTheme.colorScheme.primary)
+                        TaskStatus.IN_PROGRESS -> Chip("In progress", MaterialTheme.colorScheme.onPrimaryContainer, MaterialTheme.colorScheme.primaryContainer)
+                        else -> Chip("Open", MaterialTheme.colorScheme.onSurfaceVariant, MaterialTheme.colorScheme.surfaceContainerHigh)
                     }
                 }
-                if (graphId == d.id) TaskGraph(d, people, groups) { name(it) }
-
-                val p = t.payload
-                Text(p?.title ?: "🔒 (can't decrypt)", style = MaterialTheme.typography.titleSmall)
-                if (!p?.description.isNullOrBlank()) Text(p!!.description)
+                Text("$chain · ${maxDepth} of ${Policy.MAX_DELEGATION_DEPTH} levels used", color = Muted,
+                    style = MaterialTheme.typography.bodySmall)
+                if (!p?.description.isNullOrBlank()) Text(p!!.description, style = MaterialTheme.typography.bodyMedium)
+                d.parentId?.let { pid ->
+                    val parentTitle = tasks.firstOrNull { it.dto.id == pid }?.payload?.title ?: "a group task"
+                    Text("Subtask of \"$parentTitle\" · stays inside ${name(Groups.TARGET_PREFIX + (d.splitGroupId ?: ""))}",
+                        color = Muted, style = MaterialTheme.typography.bodySmall)
+                }
+                if (d.subtasksTotal > 0) {
+                    val fraction = d.subtasksDone.toFloat() / d.subtasksTotal
+                    LinearProgressIndicator(progress = { fraction }, modifier = Modifier.fillMaxWidth())
+                    Text("Subtasks: ${d.subtasksDone} of ${d.subtasksTotal} done (${(fraction * 100).toInt()}%)",
+                        style = MaterialTheme.typography.bodySmall)
+                }
+                if (d.autoDone && d.status != TaskStatus.DONE) {
+                    StatusLine("Done: every subtask is completed.", Kind.OK)
+                }
                 Text(
-                    "Status: ${label(d.status)}" + (p?.deadline?.let { " · deadline $it" } ?: "") + " · v${d.version}",
+                    "Status: ${if (d.autoDone && d.status != TaskStatus.DONE) "done (all subtasks)" else label(d.status)}" +
+                        (p?.deadline?.let { " · deadline $it" } ?: "") + " · v${d.version}",
                     style = MaterialTheme.typography.bodySmall,
                 )
                 if (t.problem == null) {
-                    Text("🔒 ✓ end-to-end encrypted · last change signed by ${t.signedBy} · every hand-off signed",
-                        color = Ok, style = MaterialTheme.typography.bodySmall)
+                    StatusLine("End-to-end encrypted · last change signed by ${t.signedBy} · every hand-off signed", Kind.LOCKED)
                 } else {
-                    Text("⚠ ${t.problem}", color = Warn, style = MaterialTheme.typography.bodySmall)
+                    StatusLine(t.problem, Kind.BAD)
                 }
 
                 val usable = t.problem == null && p != null && myDepth != null
+                val ledGroup = if (d.parentId != null) null else d.edges
+                    .filter { it.toId.startsWith(Groups.TARGET_PREFIX) }
+                    .mapNotNull { groups[it.toId.removePrefix(Groups.TARGET_PREFIX)] }
+                    .firstOrNull { it.leaderId == myId }
                 when {
                     editingId == d.id && p != null -> {
                         OutlinedTextField(editTitle, { editTitle = it }, label = { Text("Title") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                         OutlinedTextField(editDescription, { editDescription = it }, label = { Text("Description") }, modifier = Modifier.fillMaxWidth())
                         OutlinedTextField(editDeadline, { editDeadline = it }, label = { Text("Deadline") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Button(enabled = !busy && editTitle.isNotBlank(), onClick = {
+                            AppButton(enabled = !busy && editTitle.isNotBlank(), onClick = {
                                 val np = TaskPayload(editTitle.trim(), editDescription.trim(), editDeadline.trim().ifBlank { null })
                                 reload("Edit task") { client ->
                                     val ct = encryptPayload(d.id, taskKey(d), np)
@@ -260,16 +327,53 @@ fun TasksSection(
                                     "Saved \"${np.title}\" (re-encrypted and signed)."
                                 }
                             }) { Text("Save (fingerprint)") }
-                            OutlinedButton(onClick = { editingId = null }) { Text("Cancel") }
+                            SoftButton(onClick = { editingId = null }) { Text("Cancel") }
                         }
+                    }
+
+                    splittingId == d.id && usable && ledGroup != null -> {
+                        Text("Split into a subtask for a member of ${ledGroup.name}:", style = MaterialTheme.typography.bodySmall)
+                        OutlinedTextField(subTitle, { subTitle = it }, label = { Text("Subtask title") }, singleLine = true,
+                            modifier = Modifier.fillMaxWidth())
+                        val members = ledGroup.members.mapNotNull { people[it.userId] }.filter {
+                            it.id != myId && it.id in verified && EncryptionKeys.isAuthentic(it, serverUrl)
+                        }
+                        if (members.isEmpty()) Text("No member is ready (approved, with a published encryption key).",
+                            color = Muted, style = MaterialTheme.typography.bodySmall)
+                        members.forEach { m ->
+                            SoftButton(enabled = !busy && subTitle.isNotBlank(), onClick = {
+                                val sp = TaskPayload(subTitle.trim(), "Part of: ${p!!.title}", p.deadline)
+                                reload("Split") { client ->
+                                    val subId = UUID.randomUUID().toString()
+                                    val key = TaskCrypto.newTaskKey()
+                                    val ct = encryptPayload(subId, key, sp)
+                                    fun wrapFor(person: PersonDto, bundle: ByteArray) =
+                                        Base64.getEncoder().encodeToString(TaskCrypto.wrap(key, bundle, TaskActions.keyAad(subId, person.id)))
+                                    val wrapped = mapOf(
+                                        myId!! to Base64.getEncoder().encodeToString(
+                                            TaskCrypto.wrap(key, store.encryptionKeys().publicBundle, TaskActions.keyAad(subId, myId)),
+                                        ),
+                                        m.id to wrapFor(m, Base64.getDecoder().decode(m.encryptionKey!!)),
+                                    )
+                                    send(client, TaskActions.SUBTASK, null, subId, TaskStatus.OPEN, TaskActions.contentDigest(ct), ct, wrapped,
+                                        target = m.id, depth = 1, parent = d.id, prompt = "Split: \"${sp.title}\" for ${m.email}")
+                                    store.cacheTaskKey(subId, key)
+                                    subTitle = ""
+                                    "Split off \"${sp.title}\" for ${m.email}: readable by you two only, signed by you as leader."
+                                }
+                            }, modifier = Modifier.fillMaxWidth()) { Text("For ${m.email}") }
+                        }
+                        SoftButton(onClick = { splittingId = null }) { Text("Done splitting") }
                     }
 
                     delegatingId == d.id && usable -> {
                         // Only valid recipients are offered (the server and the signatures enforce the same rules).
                         val already = holdersOf(d, groups)
+                        val splitMembers = d.splitGroupId?.let { gid -> groups[gid]?.members?.map { it.userId }?.toSet() }
                         val candidates = people.values.filter { person ->
                             person.id != myId && person.id !in already &&
-                                (person.relation == "you_manage" || person.relation == "equal") &&
+                                (if (splitMembers != null) person.id in splitMembers
+                                else person.relation == "you_manage" || person.relation == "equal") &&
                                 person.id in verified && EncryptionKeys.isAuthentic(person, serverUrl)
                         }
                         Text("Delegate to (level ${myDepth!! + 1} of ${Policy.MAX_DELEGATION_DEPTH}):", style = MaterialTheme.typography.bodySmall)
@@ -281,7 +385,7 @@ fun TasksSection(
                             )
                         }
                         candidates.forEach { r ->
-                            OutlinedButton(enabled = !busy, onClick = {
+                            SoftButton(enabled = !busy, onClick = {
                                 reload("Delegate") { client ->
                                     val wrapped = Base64.getEncoder().encodeToString(
                                         TaskCrypto.wrap(taskKey(d), Base64.getDecoder().decode(r.encryptionKey!!), TaskActions.keyAad(d.id, r.id)),
@@ -298,7 +402,7 @@ fun TasksSection(
                         }
                         // Groups: my own groups, or groups led by someone I may delegate to.
                         val holders = holdersOf(d, groups)
-                        val groupCandidates = groups.values.filter { g ->
+                        val groupCandidates = if (d.parentId != null) emptyList() else groups.values.filter { g ->
                             val members = g.members.map { it.userId }
                             "${Groups.TARGET_PREFIX}${g.id}" !in d.edges.map { it.toId } &&
                                 (myId in members || g.leaderId == myId ||
@@ -310,7 +414,7 @@ fun TasksSection(
                             val ready = newOnes.isNotEmpty() && recipients.size == newOnes.size &&
                                 recipients.all { it.id in verified && EncryptionKeys.isAuthentic(it, serverUrl) } &&
                                 g.members.all { Groups.checkMember(g, it, people, serverUrl) == null }
-                            OutlinedButton(enabled = !busy && ready, onClick = {
+                            SoftButton(enabled = !busy && ready, onClick = {
                                 reload("Delegate to group") { client ->
                                     val key = taskKey(d)
                                     val wrapped = recipients.associate { r ->
@@ -328,16 +432,18 @@ fun TasksSection(
                                 Text("Group ${g.name} · " + if (ready) "${newOnes.size} new member(s)" else "not possible (nobody new, or a member isn't ready)")
                             }
                         }
-                        OutlinedButton(onClick = { delegatingId = null }) { Text("Cancel") }
+                        SoftButton(onClick = { delegatingId = null }) { Text("Cancel") }
                     }
 
-                    usable -> Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    usable -> FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         val next = when (d.status) {
                             TaskStatus.OPEN -> TaskStatus.IN_PROGRESS
                             TaskStatus.IN_PROGRESS -> TaskStatus.DONE
                             else -> TaskStatus.OPEN
                         }
-                        Button(enabled = !busy, onClick = {
+                        // Once split, only the owner changes the main task's status (or the subtasks finish it).
+                        val canChangeStatus = d.subtasksTotal == 0 || isCreator
+                        if (canChangeStatus) AppButton(enabled = !busy, onClick = {
                             reload("Status") { client ->
                                 send(client, TaskActions.STATUS, d, d.id, next, TaskActions.contentDigest(d.ciphertext),
                                     prompt = "Mark \"${p!!.title}\" ${label(next)}")
@@ -345,28 +451,40 @@ fun TasksSection(
                             }
                         }) { Text(if (next == TaskStatus.OPEN) "Reopen" else label(next)) }
                         if (myDepth!! < Policy.MAX_DELEGATION_DEPTH) {
-                            OutlinedButton(enabled = !busy, onClick = { delegatingId = d.id; editingId = null }) { Text("Delegate") }
+                            SoftButton(enabled = !busy, onClick = { delegatingId = d.id; editingId = null }) { Text("Delegate") }
+                        }
+                        // Only the leader of the group this task was given to sees "Split".
+                        if (ledGroup != null) {
+                            SoftButton(enabled = !busy, onClick = { splittingId = d.id; delegatingId = null; editingId = null }) { Text("Split") }
                         }
                         if (isCreator) {
-                            OutlinedButton(enabled = !busy, onClick = {
+                            SoftButton(enabled = !busy, onClick = {
                                 editTitle = p!!.title; editDescription = p.description; editDeadline = p.deadline.orEmpty()
                                 editingId = d.id; delegatingId = null
                             }) { Text("Edit") }
-                            OutlinedButton(enabled = !busy, onClick = {
+                            SoftButton(enabled = !busy, onClick = {
                                 reload("Delete") { client ->
                                     send(client, TaskActions.DELETE, d, d.id, d.status, "-", prompt = "Delete \"${p!!.title}\"")
                                     store.forgetTaskKey(d.id)
                                     "Deleted \"${p!!.title}\": its keys are destroyed on the server and here."
                                 }
-                            }) { Text("Delete") }
+                            }, colors = dangerColors()) { Text("Delete") }
+                        }
+                        TextButton(onClick = { graphId = if (graphId == d.id) null else d.id }) {
+                            Text(if (graphId == d.id) "Hide graph" else "Graph")
                         }
                     }
+
+                    else -> TextButton(onClick = { graphId = if (graphId == d.id) null else d.id }) {
+                        Text(if (graphId == d.id) "Hide graph" else "Graph")
+                    }
                 }
+                if (graphId == d.id) TaskGraph(d, people, groups) { name(it) }
                 if (usable && myDepth == Policy.MAX_DELEGATION_DEPTH) {
                     Text("You're at level ${Policy.MAX_DELEGATION_DEPTH} of ${Policy.MAX_DELEGATION_DEPTH}: this task can't be delegated further.",
                         color = Muted, style = MaterialTheme.typography.bodySmall)
                 }
-            }
+        }
         }
     }
 }
@@ -446,7 +564,9 @@ private fun verifyAndDecrypt(
         for (e in d.edges.sortedBy { it.depth }) {
             val es = runCatching { TaskActions.parse(e.statement) }.getOrNull() ?: return@run "malformed delegation record"
             val giver = people[e.fromId]?.identityKey ?: return@run "delegation by an unknown person"
-            if (es.action != TaskActions.DELEGATE || es.taskId != d.id || es.actorId != e.fromId || es.target != e.toId || es.depth != e.depth) {
+            val kindOk = es.action == TaskActions.DELEGATE ||
+                (es.action == TaskActions.SUBTASK && e.depth == 1 && e.fromId == d.creatorId && es.parent == d.parentId)
+            if (!kindOk || es.taskId != d.id || es.actorId != e.fromId || es.target != e.toId || es.depth != e.depth) {
                 return@run "a delegation record doesn't match what was signed"
             }
             if (!Membership.verify(giver, e.statement, e.signature)) return@run "a delegation signature is INVALID"

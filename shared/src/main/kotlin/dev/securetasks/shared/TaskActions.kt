@@ -26,12 +26,15 @@ object TaskActions {
     const val STATUS = "status"
     const val DELETE = "delete"
     const val DELEGATE = "delegate"
-    val all = setOf(CREATE, UPDATE, STATUS, DELETE, DELEGATE)
+    /** Group leader creates a subtask of a group task, for one member (signed split record). */
+    const val SUBTASK = "subtask"
+    val all = setOf(CREATE, UPDATE, STATUS, DELETE, DELEGATE, SUBTASK)
 
     /** "No previous action" (first statement of a task). */
     const val GENESIS = "0"
     private const val HEADER_V1 = "securetasks-action-v1"
-    private const val HEADER = "securetasks-action-v2"
+    private const val HEADER_V2 = "securetasks-action-v2"
+    private const val HEADER = "securetasks-action-v3"
 
     data class Statement(
         val server: String,
@@ -53,6 +56,8 @@ object TaskActions {
         val target: String = "-",
         /** delegate: the recipient's level (1..MAX_DELEGATION_DEPTH); otherwise 0. */
         val depth: Int = 0,
+        /** subtask: the main task it was split from; otherwise "-". */
+        val parent: String = "-",
     ) {
         fun encode(): String = listOf(
             HEADER,
@@ -69,16 +74,19 @@ object TaskActions {
             "time=$timeMillis",
             "target=$target",
             "depth=$depth",
+            "parent=$parent",
         ).joinToString("\n")
 
-        /** The old 12-line format, for tasks created before delegation existed. */
+        /** Older formats, still readable for tasks created before delegation (v1) or splitting (v2). */
         fun encodeV1(): String = encode().split("\n").take(12).joinToString("\n").replaceFirst(HEADER, HEADER_V1)
+        fun encodeV2(): String = encode().split("\n").take(14).joinToString("\n").replaceFirst(HEADER, HEADER_V2)
     }
 
     fun parse(text: String): Statement {
         val lines = text.split("\n")
         val v1 = lines.size == 12 && lines[0] == HEADER_V1
-        require(v1 || (lines.size == 14 && lines[0] == HEADER)) { "Not a task action statement" }
+        val v2 = lines.size == 14 && lines[0] == HEADER_V2
+        require(v1 || v2 || (lines.size == 15 && lines[0] == HEADER)) { "Not a task action statement" }
         fun f(i: Int, name: String): String {
             require(lines[i].startsWith("$name=")) { "Field $name missing" }
             return lines[i].removePrefix("$name=")
@@ -89,8 +97,10 @@ object TaskActions {
             keysSha256 = f(8, "keys"), prevHash = f(9, "prev"), seq = f(10, "seq").toLong(), timeMillis = f(11, "time").toLong(),
             target = if (v1) "-" else f(12, "target"),
             depth = if (v1) 0 else f(13, "depth").toInt(),
+            parent = if (v1 || v2) "-" else f(14, "parent"),
         )
-        require((if (v1) s.encodeV1() else s.encode()) == text) { "Statement is not in canonical form" }
+        val canonical = when { v1 -> s.encodeV1(); v2 -> s.encodeV2(); else -> s.encode() }
+        require(canonical == text) { "Statement is not in canonical form" }
         return s
     }
 
@@ -139,6 +149,14 @@ data class TaskDto(
     val updatedAtMillis: Long,
     /** Every delegation of this task: who passed it to whom, at which level, signed by the giver. */
     val edges: List<EdgeDto> = emptyList(),
+    /** Set for a subtask: the main task it was split from, and the group it stays inside. */
+    val parentId: String? = null,
+    val splitGroupId: String? = null,
+    /** For a main task: how many subtasks exist / are done (server-visible metadata). */
+    val subtasksTotal: Int = 0,
+    val subtasksDone: Int = 0,
+    /** Server's automatic mark: every subtask is done. The leader confirms with a signed status. */
+    val autoDone: Boolean = false,
 )
 
 @Serializable

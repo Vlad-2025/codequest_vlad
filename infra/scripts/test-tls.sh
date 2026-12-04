@@ -53,9 +53,20 @@ if curl -s -m 10 -o /dev/null "${CLIENT[@]}" "$URL/api/v1/health"; then bad "pub
 # 7. Plain HTTP on the TLS port -> no API response
 if curl -s -m 10 "http://localhost:8443/api/v1/health" | grep -q apiVersion; then bad "plain HTTP served the API"; else pass "plain HTTP -> no API"; fi
 
-# 8. Nothing else listening on the host for db / api
-for p in 5432 8080; do
+# 8. Nothing else listening on the host for db / api / the assistant's model
+for p in 5432 8080 11434; do
   if (exec 3<>/dev/tcp/127.0.0.1/$p) 2>/dev/null; then bad "port $p is reachable from the host"; else pass "port $p not published"; fi
 done
+
+# 9. Web dashboard: laptop port only, sign-in required, never via the phone port
+code=$(curl -s -m 10 -o /dev/null -w '%{http_code}' "${CA[@]}" "${CLIENT[@]}" "$URL/dashboard/api/overview")
+[[ "$code" == 404 ]] && pass "dashboard not reachable through the phone port (404)" || bad "dashboard via 8443: HTTP $code"
+DASH="${DASH:-https://localhost:8444}"
+code=$(curl -s -m 10 -o /dev/null -w '%{http_code}' "${CA[@]}" "$DASH/dashboard/api/overview")
+[[ "$code" == 401 ]] && pass "dashboard data without sign-in -> 401" || bad "dashboard without sign-in: HTTP $code"
+code=$(curl -s -m 10 -o /dev/null -w '%{http_code}' "${CA[@]}" -H "X-SecureTasks-Listener: 8444" "$URL/dashboard/api/overview")
+[[ "$code" == 404 ]] && pass "forged dashboard header on the phone port -> 404" || bad "forged dashboard header: HTTP $code"
+code=$(curl -s -m 10 -o /dev/null -w '%{http_code}' "${CA[@]}" "$DASH/api/v1/health")
+[[ "$code" == 404 ]] && pass "phone API not reachable through the dashboard port (404)" || bad "API via 8444: HTTP $code"
 
 exit $fail

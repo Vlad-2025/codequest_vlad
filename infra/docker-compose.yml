@@ -1,5 +1,5 @@
 # SecureTasks: one company = one server. Run from infra/:  docker compose up -d --build
-# Only Caddy (8443) and the Mailpit web UI (8025) are published, and only on 127.0.0.1.
+# Only Caddy (8443 phones, 8444 web dashboard) and the Mailpit web UI (8025) are published, only on 127.0.0.1.
 name: securetasks
 
 services:
@@ -39,9 +39,18 @@ services:
       MAIL_FROM: "SecureTasks <no-reply@securetasks.local>"
       # How phones reach this server; goes into invite links. Demo: USB + adb reverse.
       SERVER_URL: https://localhost:8443
-    secrets: [db_password, ca_cert, ca_key]
+      # Google's attestation roots (public), downloaded by dev-up.sh into infra/attestation/.
+      ATTESTATION_ROOTS: /attestation/roots.json
+      # Laptop-only, read-only web dashboard (https://localhost:8444).
+      DASHBOARD_PASSWORD_FILE: /run/secrets/dashboard_password
+      # Assistant: a small local model on this server (never a cloud service).
+      AI_URL: http://ollama:11434
+      AI_MODEL: qwen2.5:3b
+      ORG_TIMEZONE: Europe/Bucharest
+    secrets: [db_password, ca_cert, ca_key, dashboard_password]
     volumes:
-      - api-data:/data                # holds the one-time setup code until it is used
+      - api-data:/data                # setup code, audit signing key
+      - ./attestation:/attestation:ro
     networks: [backend, edge]
     depends_on:
       db:
@@ -52,6 +61,7 @@ services:
     image: caddy:2.11.7
     ports:
       - "127.0.0.1:8443:8443"         # adb reverse forwards the phone's localhost:8443 here
+      - "127.0.0.1:8444:8444"         # web dashboard, this laptop only (never forwarded to phones)
     volumes:
       - ./caddy/Caddyfile:/etc/caddy/Caddyfile:ro
       - ./secrets/tls/server-chain.crt:/certs/server-chain.crt:ro
@@ -60,6 +70,18 @@ services:
       - caddy-data:/data
     networks: [edge]
     depends_on: [api]
+    restart: unless-stopped
+
+  # Local language model for the assistant. Not published: only the API can reach it.
+  # Models live in the ollama-data volume (infra/scripts/ai-setup.sh puts qwen2.5:3b there).
+  ollama:
+    image: ollama/ollama:0.40.17
+    environment:
+      OLLAMA_KEEP_ALIVE: 30m
+      OLLAMA_NUM_PARALLEL: "1"
+    volumes:
+      - ollama-data:/root/.ollama
+    networks: [backend, models]
     restart: unless-stopped
 
   mailpit:
@@ -76,14 +98,18 @@ secrets:
     file: ./secrets/tls/ca.crt
   ca_key:
     file: ./secrets/tls/ca.key
+  dashboard_password:
+    file: ./secrets/dashboard_password
 
 networks:
   backend:
     internal: true    # db, api, mailpit: no route to the internet
   edge: {}            # caddy <-> api
   mailui: {}          # only so Mailpit's UI port can be published
+  models: {}          # only so Ollama can download a model (outbound); no published ports
 
 volumes:
   db-data:
   api-data:
   caddy-data:
+  ollama-data:

@@ -6,8 +6,8 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -28,8 +28,6 @@ import dev.securetasks.shared.Membership
 import java.text.DateFormat
 import java.util.Date
 
-private val Fine = Color(0xFF2E7D32)
-private val Alarm = Color(0xFFC62828)
 
 /**
  * Audit logs: the phone keeps its own hash-chained log of this account's actions, the server keeps
@@ -101,15 +99,15 @@ fun AuditSection(
         if (out.all { it.first }) "Audit check passed." else "Audit check found problems: see Audit log."
     }
 
-    Card(Modifier.fillMaxWidth()) {
-        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+    Card(Modifier.fillMaxWidth(), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLowest)) {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Text("Audit log", style = MaterialTheme.typography.titleMedium)
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedButton(enabled = !busy, onClick = { check(full = false) }) { Text("Check") }
-                if (isAdmin) OutlinedButton(enabled = !busy, onClick = { check(full = true) }) { Text("Verify whole server log") }
+                SoftButton(enabled = !busy, onClick = { check(full = false) }) { Text("Check") }
+                if (isAdmin) SoftButton(enabled = !busy, onClick = { check(full = true) }) { Text("Verify whole server log") }
             }
             results.forEach { (ok, text) ->
-                Text((if (ok) "✓ " else "⚠ ") + text, color = if (ok) Fine else Alarm, style = MaterialTheme.typography.bodySmall)
+                StatusLine(text, if (ok) Kind.OK else Kind.BAD)
             }
             if (expanded && tail.isNotEmpty()) {
                 Text("Latest on this phone:", style = MaterialTheme.typography.titleSmall)

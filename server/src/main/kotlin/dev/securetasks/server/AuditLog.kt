@@ -84,6 +84,13 @@ object AuditLog {
         }
     }
 
+    /** True if [signature] is this server's signature on that chain head. */
+    fun verifyHead(seq: Long, entryHash: String, atMillis: Long, signature: ByteArray): Boolean = runCatching {
+        Signature.getInstance("SHA256withECDSA").run {
+            initVerify(keys.public); update(Audit.headStatement(seq, entryHash, atMillis).toByteArray()); verify(signature)
+        }
+    }.getOrDefault(false)
+
     /** Convenience when there is no surrounding transaction. */
     fun append(ds: DataSource, actor: UUID?, action: String, target: String, statementHash: String? = null) =
         ds.tx { append(it, actor, action, target, statementHash) }

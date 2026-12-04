@@ -99,13 +99,111 @@ Self-hosted, end-to-end-secured task manager: one server per company, Android cl
   signature verifies on this phone (⚠ in red when not), colour = task status, purple = creator,
   yellow ring = whoever made the last change, plus "N of 3 levels used".
 
-- **Milestone 8 (this step):** notifications, with no third-party push service.
+- **Milestone 8 (done):** notifications, with no third-party push service.
   - App open: a WebSocket to your own server (same TLS 1.3 + pinning + client certificate; "● live" at
     the top). Events are content-free ("task X changed"); the app syncs and decrypts by itself.
   - App closed: a WorkManager check every 15 minutes while the phone is unlocked.
   - Notifications: "New task for you: <title>" and "✓ Done: <title>", only when the latest signed
     change checks out. Lock screen: "SecureTasks · 1 update", no content.
   - Production path: self-hosted push (ntfy / UnifiedPush) to wake phones instantly.
+
+- **Milestone 9 (done, bonus):** splitting and automatic completion.
+  - Only the **leader of the group a task was given to** sees **Split** (app), the server refuses a
+    split signed by anyone else, and the signed split record names the leader, the main task, the
+    subtask and the member.
+  - Each subtask goes to one member (level 1 of its own chain), readable by the leader and that member
+    only. Members can delegate it inside the group (2 more levels) but can't split it.
+  - Once a task is split, **only its owner** can change its status (app hides the button, server
+    refuses); otherwise it completes **by itself when every subtask is done** (server mark, everyone
+    notified). A progress bar shows subtasks done / total.
+  - Demo attack: a non-leader can't see Split; to show the server refusing one, use the README of
+    milestone 11 (demo scripts) or point at `createSubtask` in Tasks.kt.
+
+- **Milestone 10 (this step):** admin panel, policy switches, device check.
+  - **Admin panel** (admin only, bottom of the screen): enforce / report-only for screen capture,
+    USB debugging and the device check; minimum security patch; invite expiry; wipe-after-unused days;
+    optional pin of the app's signing key. Publishing needs the admin's **fingerprint**.
+  - Phones apply a policy only if the **admin key they trust signed it**, it names this server, and its
+    version isn't older than the one they have (the server can't switch protections off or roll back).
+  - **Enforce** blocks; **report** allows and writes `would_have_blocked_…` to the audit log.
+    Defaults: screen capture = enforce (screenshots and the scrcpy mirror show black), USB debugging =
+    report (the demo needs adb), device check = report.
+  - **Device check (Android Key Attestation):** after sign-in (and with "Run device check") the phone
+    makes a throw-away key carrying a one-time server challenge; the **server** verifies the chain up to
+    Google's roots, the revocation list, locked bootloader / verified boot, security patch, app package
+    and signing key. Result: Security status card and the admin's people list.
+    With device check = enforce, tasks, groups and approvals are refused from phones that didn't pass
+    in the last 24 hours.
+  - Overlay protection (no tapjacking), and accounts unused for longer than the policy allows are
+    destroyed when the app starts.
+  - Pinning the signing key pins whatever key built the app you run now (Android Studio's debug key
+    for the demo). Any other build of the app then fails the device check.
+
+## Assistant (local model, exact answers)
+
+**Setup, once:** run `infra/scripts/ai-setup.sh`.
+- If Ollama on this laptop already has `qwen2.5:3b`, the script copies the model files into the
+  server's own Ollama container (no download). Otherwise the container downloads it (about 2 GB).
+- The container has **no published port**. Only the API reaches it, and `test-tls.sh` checks
+  that port 11434 is closed.
+
+**Each person's availability:** Account tab → My availability.
+- Working days and hours. The default is Monday to Friday, 09:00-17:00.
+- Busy periods. Only times are stored, never what the person is doing.
+
+**Asking:** Assistant tab.
+1. Pick people ("Ask about").
+2. Ask, for example: "When are these people available between 12 and 16 today?"
+
+**How it stays exact:**
+- The model (qwen2.5:3b) only fills in the arguments of one read-only tool, `find_availability`:
+  who, which days and which hours.
+- The server computes the free times in code: working hours minus busy periods, then the overlap
+  for "everyone". The app shows that computed result as its own card, labelled "Computed exactly".
+  It is never the model's own text.
+- If a small model answers without calling the tool, the server asks it once more to use the tool.
+
+**What the model can see:** emails, group names and free/busy times. It never sees task contents:
+the server can't read them, since they are end-to-end encrypted. The model can't change anything.
+Each question is written to the audit log (`assistant_question`). The model answers one question
+at a time.
+
+## Web dashboard (laptop only, read-only)
+
+`dev-up.sh` prints the address and password at the end: **https://localhost:8444**
+(the password is in `infra/secrets/dashboard_password`).
+
+What it shows (refreshes every 5 s):
+- **Overview:** audit chain status, people, phones, tasks, groups, and the company policy with its
+  admin signature re-checked.
+- **Audit log:** every server entry, newest first. Each hash, each link and each signed head is
+  re-verified on every refresh. Tampered rows are red; "would have blocked", refused and failed
+  entries are orange. Use the filter box to search.
+- **People:** role, approval, signing-key safety code, phones, last sign-in, device check, lockouts.
+- **Devices:** certificates (active, revoked or expired) and the device check result for each.
+- **Tasks:** status, creator, delegation depth and subtask progress. The content is shown as
+  "🔒 encrypted, N bytes", because the server can't read it.
+- **Groups:** leader and members with their roles.
+
+Why it is safe:
+- It is **read-only**. Policy, approvals and tasks still need a fingerprint signature on a phone, so
+  a stolen dashboard password can't weaken anything.
+- It is published on **127.0.0.1 only**. It is never forwarded to phones, and the phone port (8443)
+  answers 404 for `/dashboard`.
+- It uses TLS 1.3 with the company certificate and a strict Content-Security-Policy. It loads
+  no outside scripts.
+- Session cookies are HttpOnly, Secure and SameSite=Strict, and expire after 30 minutes idle. 5
+  wrong passwords lock sign-in for 60 s. Logins and failed logins go into the audit log.
+
+**Trust the company CA in your browser once** (otherwise you get a certificate warning):
+```bash
+cp infra/secrets/tls/ca.crt ~/securetasks-ca.crt
+```
+- Chrome / Chromium: Settings → Privacy and security → Security → Manage certificates → Authorities
+  (on Linux: "Manage imported certificates from Linux") → Import `~/securetasks-ca.crt` → tick
+  "Trust this certificate for identifying websites".
+- Firefox: Settings → Privacy & Security → Certificates → View Certificates → Authorities → Import →
+  tick "Trust this CA to identify websites".
 
 ## Looking at the server database
 `infra/scripts/db.sh` opens psql (`\dt` lists tables, `\d tasks` shows one, `\q` quits), or run one query:

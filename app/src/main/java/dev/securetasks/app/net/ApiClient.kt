@@ -1,7 +1,20 @@
 package dev.securetasks.app.net
 
+import dev.securetasks.shared.AssistantRequest
+import dev.securetasks.shared.AssistantResponse
+import dev.securetasks.shared.AssistantStatusDto
+import dev.securetasks.shared.BusyBlockDto
+import dev.securetasks.shared.IdRequest
+import dev.securetasks.shared.MyAvailabilityDto
+import dev.securetasks.shared.WorkHoursDto
 import dev.securetasks.app.account.AccountStore
+import dev.securetasks.shared.AdminUsersResponse
 import dev.securetasks.shared.ApprovalsResponse
+import dev.securetasks.shared.AttestationReportDto
+import dev.securetasks.shared.AttestationRequest
+import dev.securetasks.shared.ChallengeDto
+import dev.securetasks.shared.PolicyDto
+import dev.securetasks.shared.PublishPolicyRequest
 import dev.securetasks.shared.AuditResponse
 import dev.securetasks.shared.CertifyRequest
 import dev.securetasks.shared.CreateInviteRequest
@@ -137,6 +150,18 @@ class ApiClient(account: AccountStore.Account, store: AccountStore) {
 
     suspend fun groups(token: String): GroupsResponse = get("/groups", token)
 
+    suspend fun policy(token: String): PolicyDto = get("/policy", token)
+
+    suspend fun publishPolicy(token: String, statement: String, signature: String): OkResponse =
+        post("/policy", PublishPolicyRequest(statement, signature), token)
+
+    suspend fun attestationChallenge(token: String): ChallengeDto = get("/attestation/challenge", token)
+
+    suspend fun attest(token: String, chainPem: List<String>): AttestationReportDto =
+        post("/attestation", AttestationRequest(chainPem), token)
+
+    suspend fun adminUsers(token: String): AdminUsersResponse = get("/admin/users", token)
+
     suspend fun groupChange(token: String, statement: String, signature: String): OkResponse =
         post("/groups/changes", GroupChangeRequest(statement, signature), token)
 
@@ -145,6 +170,20 @@ class ApiClient(account: AccountStore.Account, store: AccountStore) {
     suspend fun auditChain(token: String): AuditResponse = get("/audit/chain", token)
 
     suspend fun taskAction(token: String, req: TaskActionRequest): OkResponse = post("/tasks/actions", req, token)
+
+    suspend fun myAvailability(token: String): MyAvailabilityDto = get("/availability/me", token)
+
+    suspend fun setWorkHours(token: String, h: WorkHoursDto): OkResponse = post("/availability/hours", h, token)
+
+    suspend fun addBusy(token: String, b: BusyBlockDto): BusyBlockDto = post("/availability/blocks", b, token)
+
+    suspend fun deleteBusy(token: String, id: String): OkResponse = post("/availability/blocks/delete", IdRequest(id), token)
+
+    suspend fun assistantStatus(token: String): AssistantStatusDto = get("/assistant/status", token)
+
+    /** The model runs on the server's CPU: allow up to 3 minutes for an answer. */
+    suspend fun ask(token: String, req: AssistantRequest): AssistantResponse =
+        exchange("/assistant/chat", json.encodeToString(req), token, slow = true)
 
     /**
      * Opens the live event connection (WebSocket, same TLS 1.3 + pinning + client certificate).
@@ -174,12 +213,16 @@ class ApiClient(account: AccountStore.Account, store: AccountStore) {
     private suspend inline fun <reified B, reified T> post(path: String, body: B, token: String? = null): T =
         exchange(path, json.encodeToString(body), token)
 
-    private suspend inline fun <reified T> exchange(path: String, jsonBody: String?, token: String?): T =
+    private val slowClient: OkHttpClient by lazy {
+        client.newBuilder().callTimeout(180, TimeUnit.SECONDS).readTimeout(180, TimeUnit.SECONDS).build()
+    }
+
+    private suspend inline fun <reified T> exchange(path: String, jsonBody: String?, token: String?, slow: Boolean = false): T =
         withContext(Dispatchers.IO) {
             val builder = Request.Builder().url(baseUrl + Protocol.API_PREFIX + path)
             if (jsonBody != null) builder.post(jsonBody.toRequestBody(jsonType))
             if (token != null) builder.header("Authorization", "Bearer $token")
-            client.newCall(builder.build()).execute().use { response ->
+            (if (slow) slowClient else client).newCall(builder.build()).execute().use { response ->
                 lastHandshake = response.handshake
                 val text = response.body.string()
                 if (!response.isSuccessful) {

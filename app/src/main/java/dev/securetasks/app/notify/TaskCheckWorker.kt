@@ -1,5 +1,6 @@
 package dev.securetasks.app.notify
 
+import android.app.KeyguardManager
 import android.content.Context
 import androidx.work.Constraints
 import androidx.work.CoroutineWorker
@@ -22,6 +23,8 @@ import java.util.concurrent.TimeUnit
 class TaskCheckWorker(context: Context, params: WorkerParameters) : CoroutineWorker(context, params) {
 
     override suspend fun doWork(): Result {
+        // Locked phone: the databases can't be opened. Try again on the next run (nothing is touched).
+        if (applicationContext.getSystemService(KeyguardManager::class.java)?.isDeviceLocked == true) return Result.success()
         val registry = AccountRegistry(applicationContext)
         for (entry in registry.list()) {
             runCatching {

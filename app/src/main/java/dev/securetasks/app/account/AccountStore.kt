@@ -8,6 +8,7 @@ import dev.securetasks.shared.Audit
 import dev.securetasks.shared.AuditEntryDto
 import dev.securetasks.shared.EnrollmentLink
 import dev.securetasks.shared.LoginResponse
+import dev.securetasks.shared.OrgPolicy
 import dev.securetasks.shared.TaskCrypto
 import dev.securetasks.shared.UserDto
 import java.io.ByteArrayInputStream
@@ -167,6 +168,7 @@ class AccountStore(context: Context, val accountId: String) {
     /** Signs in: in memory for the screens, and in the encrypted database for the next app start. */
     fun startSession(r: LoginResponse) {
         Session.start(r.token, r.user, r.expiresAtMillis)
+        touch()
         db().execSQL(
             "INSERT OR REPLACE INTO session (id, token, user_id, email, role, expires_at) VALUES (1, ?, ?, ?, ?, ?)",
             arrayOf<Any?>(r.token, r.user.id, r.user.email, r.user.role, r.expiresAtMillis),
@@ -181,6 +183,7 @@ class AccountStore(context: Context, val accountId: String) {
             val expires = c.getLong(4)
             if (expires > System.currentTimeMillis()) {
                 Session.start(c.getString(0), UserDto(c.getString(1), c.getString(2), c.getString(3)), expires)
+                touch()
             } else {
                 endSession()
             }
@@ -210,6 +213,26 @@ class AccountStore(context: Context, val accountId: String) {
     fun markWatchStarted() {
         db().execSQL("INSERT OR REPLACE INTO meta (name, value) VALUES ('watch_started', 1)")
     }
+
+    // ------------------------------------------------------------------ policy + inactivity
+
+    /** The last admin-signed policy this phone verified (statement text), kept for offline use. */
+    fun localPolicy(): OrgPolicy? =
+        db().query("SELECT value FROM trust WHERE name = 'policy'").use { c ->
+            if (c.moveToFirst()) runCatching { OrgPolicy.parse(c.getString(0)).first }.getOrNull() else null
+        }
+
+    fun saveLocalPolicy(statement: String) {
+        db().execSQL("INSERT OR REPLACE INTO trust (name, value) VALUES ('policy', ?)", arrayOf<Any?>(statement))
+    }
+
+    /** Remembers that the account was just used (for the inactivity wipe). */
+    fun touch() {
+        db().execSQL("INSERT OR REPLACE INTO meta (name, value) VALUES ('last_used', ?)", arrayOf<Any?>(System.currentTimeMillis()))
+    }
+
+    fun lastUsed(): Long? =
+        db().query("SELECT value FROM meta WHERE name = 'last_used'").use { c -> if (c.moveToFirst()) c.getLong(0) else null }
 
     fun endSession() {
         Session.clear()

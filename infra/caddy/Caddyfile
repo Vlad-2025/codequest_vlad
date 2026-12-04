@@ -32,9 +32,52 @@ https://:8443 {
 		max_size 1MB
 	}
 
+	# The web dashboard is NOT reachable through the phone port.
+	respond /dashboard* 404
+
 	reverse_proxy api:8080 {
 		# Overwrite (never pass through) the identity headers, so a client can't forge them.
 		header_up X-Client-Cert-Sha256 {http.request.tls.client.fingerprint}
 		header_up X-Client-Cert-Subject {http.request.tls.client.subject}
+		header_up -X-SecureTasks-Listener
+	}
+}
+
+# Read-only web dashboard for the laptop that runs the server. Published on 127.0.0.1 only
+# (docker-compose.yml), same company certificate, TLS 1.3 only; password sign-in in the API.
+https://:8444 {
+	tls /certs/server-chain.crt /certs/server.key {
+		protocols tls1.3
+	}
+
+	header {
+		Strict-Transport-Security "max-age=31536000"
+		X-Content-Type-Options "nosniff"
+		Cache-Control "no-store"
+		Content-Security-Policy "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'"
+		Referrer-Policy "no-referrer"
+		X-Frame-Options "DENY"
+		-Server
+	}
+
+	request_body {
+		max_size 16KB
+	}
+
+	redir / /dashboard 302
+
+	handle /dashboard* {
+		reverse_proxy api:8080 {
+			# Tells the API this came in on the dashboard port (overwritten, so it can't be forged),
+			# and drops identity headers: the dashboard never acts as a phone.
+			header_up X-SecureTasks-Listener 8444
+			header_up -X-Client-Cert-Sha256
+			header_up -X-Client-Cert-Subject
+			header_up -Authorization
+		}
+	}
+
+	handle {
+		respond 404
 	}
 }

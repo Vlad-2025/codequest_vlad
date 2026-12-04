@@ -50,7 +50,7 @@ class GroupService(private val ds: DataSource, private val serverUrl: String) {
         })
     }
 
-    fun change(me: UserDto, req: GroupChangeRequest): OkResponse {
+    fun change(me: UserDto, req: GroupChangeRequest, certSha256: String?): OkResponse {
         if (me.membership != Membership.CERTIFIED) throw ApiException.forbidden("not_approved", "Groups unlock once your membership is approved.")
         val myKey = me.identityKey ?: throw ApiException.forbidden("no_key", "Your signing key isn't set up yet.")
         val st = runCatching { Groups.parse(req.statement) }.getOrNull() ?: throw ApiException.badRequest("bad_statement", "Malformed group change.")
@@ -66,6 +66,7 @@ class GroupService(private val ds: DataSource, private val serverUrl: String) {
         val sig = Base64.getDecoder().decode(req.signature)
 
         ds.tx { c ->
+            PolicyService.requireAttestedDevice(c, certSha256, me, "group_${st.action}")
             Tasks.checkAndBumpSeq(c, myId, st.seq)
             val leader = c.prepareStatement("SELECT leader_id FROM groups WHERE id = ? FOR UPDATE").use { ps ->
                 ps.setObject(1, groupId); ps.executeQuery().use { rs -> if (rs.next()) rs.getObject(1, UUID::class.java) else null }

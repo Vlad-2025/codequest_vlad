@@ -12,8 +12,22 @@ TLS="$INFRA/secrets/tls"
 [[ -x "$ROOT/gradlew" && -f "$ROOT/gradle/wrapper/gradle-wrapper.jar" ]] || {
   echo "Gradle wrapper missing: put gradlew in $ROOT and gradle-wrapper.jar in $ROOT/gradle/wrapper/" >&2; exit 1; }
 
+# Web dashboard password (random, created once).
+if [[ ! -s "$INFRA/secrets/dashboard_password" ]]; then
+  (umask 077; openssl rand -base64 24 | tr -d '/+=\n' > "$INFRA/secrets/dashboard_password")
+fi
+
 # Files containers read must be readable by their (different) users; secrets/ itself stays 700.
-chmod 644 "$INFRA/secrets/db_password" "$TLS/ca.key" "$TLS/ca.crt" "$TLS/server-chain.crt"
+chmod 644 "$INFRA/secrets/dashboard_password" "$INFRA/secrets/db_password" "$TLS/ca.key" "$TLS/ca.crt" "$TLS/server-chain.crt"
+
+# Google's public attestation root certificates (to check phones' Keystore attestations).
+mkdir -p "$INFRA/attestation"
+if [[ ! -s "$INFRA/attestation/roots.json" ]]; then
+  echo "== Downloading Google's attestation roots"
+  curl -fsS -m 20 https://android.googleapis.com/attestation/root -o "$INFRA/attestation/roots.json" \
+    || echo "   (couldn't download: device checks will report 'no Google roots'; retry with internet)"
+fi
+chmod 644 "$INFRA/attestation/roots.json" 2>/dev/null || true
 
 echo "== Building server (host Gradle, no Docker build of Kotlin)"
 rm -rf "$ROOT/server/build/install"      # no stale jars from earlier builds
@@ -78,3 +92,11 @@ echo
 echo "Setup code (one-time, for the first admin in milestone 2):"
 echo "  cd infra && docker compose exec api cat /data/setup-code.txt"
 echo "Mailpit: http://127.0.0.1:8025"
+if docker compose exec -T ollama ollama list 2>/dev/null | awk '{print $1}' | grep -q '^qwen2.5:3b$'; then
+  echo "Assistant: qwen2.5:3b ready"
+else
+  echo "Assistant: model not installed yet. Run once: infra/scripts/ai-setup.sh"
+fi
+echo "Web dashboard (read-only, this laptop only): https://localhost:8444"
+echo "  password: $(cat "$INFRA/secrets/dashboard_password")"
+echo "  browser trust: import infra/secrets/tls/ca.crt once as a certificate authority (see README)"

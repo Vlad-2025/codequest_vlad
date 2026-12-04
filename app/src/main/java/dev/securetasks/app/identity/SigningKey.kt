@@ -90,6 +90,7 @@ class SigningKey(accountId: String) {
      * [context] must be the Activity (the prompt is shown on top of it).
      */
     suspend fun signWithFingerprint(context: Context, text: String, title: String, subtitle: String): String {
+        PolicyGate.beforeSensitiveAction(context) // e.g. USB debugging: enforce = refuse, report = log
         val key = keyStore().getKey(alias, null) as? PrivateKey ?: error("No signing key on this phone")
         val signature = Signature.getInstance("SHA256withECDSA").apply { initSign(key) }
 

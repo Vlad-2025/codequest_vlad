@@ -30,6 +30,7 @@ import java.util.Base64
  */
 object TaskWatch {
     private const val CHANNEL = "task_updates"
+    private const val AUTO = "+auto"
     private val json = Json { ignoreUnknownKeys = true }
 
     fun process(
@@ -46,17 +47,23 @@ object TaskWatch {
         for (d in tasks) {
             if (d.deleted) continue
             val before = seen[d.id]
+            val beforeStatus = before?.removeSuffix(AUTO)
+            val now = d.status + if (d.autoDone) AUTO else ""
             if (started && latestChangeVerified(d, people, serverUrl)) {
-                val becameDone = before != null && before != TaskStatus.DONE && d.status == TaskStatus.DONE && d.lastActorId != myId
+                val becameDone = beforeStatus != null && beforeStatus != TaskStatus.DONE && d.status == TaskStatus.DONE && d.lastActorId != myId
+                val becameAuto = before != null && !before.endsWith(AUTO) && d.autoDone && d.status != TaskStatus.DONE
                 val isNew = before == null && d.creatorId != myId
-                if (becameDone || isNew) {
+                if (becameDone || becameAuto || isNew) {
                     val title = decrypt(store, d, myId)?.title ?: "a task"
                     val who = people[d.lastActorId]?.email ?: "someone"
-                    if (becameDone) post(context, d.id + ":done", "✓ Done: $title", "Completed by $who · $accountLabel")
-                    else post(context, d.id + ":new", "New task for you: $title", "From $who · $accountLabel")
+                    when {
+                        becameDone -> post(context, d.id + ":done", "Done: $title", "Completed by $who · $accountLabel")
+                        becameAuto -> post(context, d.id + ":auto", "All subtasks done: $title", "Completed automatically · $accountLabel")
+                        else -> post(context, d.id + ":new", "New task for you: $title", "From $who · $accountLabel")
+                    }
                 }
             }
-            if (before != d.status) store.setSeen(d.id, d.status)
+            if (before != now) store.setSeen(d.id, now)
         }
         if (!started) store.markWatchStarted()
     }
