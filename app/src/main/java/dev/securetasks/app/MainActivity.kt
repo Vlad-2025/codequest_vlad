@@ -6,7 +6,7 @@ import androidx.activity.compose.setContent
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.mutableStateOf
-import dev.securetasks.app.account.AccountStore
+import dev.securetasks.app.account.AccountRegistry
 import dev.securetasks.app.ui.ConnectionScreen
 
 class MainActivity : ComponentActivity() {
@@ -19,15 +19,13 @@ class MainActivity : ComponentActivity() {
         if (savedInstanceState == null) incomingLink.value = intent?.dataString
         addOnNewIntentListener { incomingLink.value = it.dataString }
 
-        // Opens the encrypted database (and moves old plain settings into it, once).
-        val store = AccountStore(applicationContext)
-        store.restoreSession()
+        val registry = AccountRegistry(applicationContext)
 
         setContent {
             MaterialTheme {
                 Surface {
                     ConnectionScreen(
-                        store = store,
+                        registry = registry,
                         incomingLink = incomingLink.value,
                         onLinkHandled = { incomingLink.value = null },
                     )

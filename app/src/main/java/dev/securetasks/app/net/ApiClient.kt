@@ -1,7 +1,6 @@
 package dev.securetasks.app.net
 
 import dev.securetasks.app.account.AccountStore
-import dev.securetasks.app.identity.DeviceIdentity
 import dev.securetasks.shared.CreateInviteRequest
 import dev.securetasks.shared.EnrollFinishRequest
 import dev.securetasks.shared.EnrollFinishResponse
@@ -63,7 +62,7 @@ class ApiClient(account: AccountStore.Account, store: AccountStore) {
 
     private val client: OkHttpClient = run {
         val ssl = SSLContext.getInstance("TLS").apply {
-            init(arrayOf(KeystoreKeyManager(DeviceIdentity.TLS_KEY_ALIAS)), arrayOf(trustManager), null)
+            init(arrayOf(KeystoreKeyManager(store.identity.tlsAlias)), arrayOf(trustManager), null)
         }
         val tls13Only = ConnectionSpec.Builder(ConnectionSpec.RESTRICTED_TLS)
             .tlsVersions(TlsVersion.TLS_1_3)

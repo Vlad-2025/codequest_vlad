@@ -4,17 +4,22 @@ import android.content.Context
 import android.content.pm.PackageManager
 import android.os.Build
 import android.provider.Settings
+import androidx.compose.foundation.background
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
@@ -28,16 +33,16 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
+import dev.securetasks.app.account.AccountRegistry
 import dev.securetasks.app.account.AccountStore
 import dev.securetasks.app.account.Session
-import dev.securetasks.app.identity.DeviceIdentity
 import dev.securetasks.app.net.ApiClient
-import dev.securetasks.app.storage.Vault
 import dev.securetasks.shared.EnrollFinishRequest
 import dev.securetasks.shared.EnrollStartRequest
 import dev.securetasks.shared.EnrollmentLink
@@ -47,26 +52,53 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.text.DateFormat
 
+/** One colour per account, so it's obvious on the screen mirror whose phone view this is. */
+val AccountColors = listOf(
+    Color(0xFF6A4C9C), // purple
+    Color(0xFF1E6FD9), // blue
+    Color(0xFF2E8B57), // green
+    Color(0xFFE07B00), // orange
+    Color(0xFFC62828), // red
+)
+
+fun accountColor(index: Int): Color = AccountColors[index.mod(AccountColors.size)]
+
 /**
- * Milestone 2 screen. Shows one step at a time:
- *   not connected -> create account (email code) -> sign in -> signed in
+ * Main screen. Account bar on top, then one step at a time for the active account:
+ *   not connected -> create account (email code) -> sign in -> signed in (+ organisation)
  */
 @Composable
-fun ConnectionScreen(store: AccountStore, incomingLink: String?, onLinkHandled: () -> Unit) {
+fun ConnectionScreen(registry: AccountRegistry, incomingLink: String?, onLinkHandled: () -> Unit) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
 
-    var account by remember { mutableStateOf(store.load()) }
-    var status by remember { mutableStateOf(DeviceStatus.read(context)) }
-    var signedIn by remember { mutableStateOf(Session.isActive) }
+    var entries by remember { mutableStateOf(registry.list()) }
+    var activeId by remember { mutableStateOf(registry.activeId) }
+
+    // The active account's store; switching accounts swaps keys, database and session.
+    val store: AccountStore? = remember(activeId) {
+        activeId?.let { id -> AccountStore(context, id).also { it.restoreSession() } }
+    }
+
+    var account by remember(store) { mutableStateOf(store?.load()) }
+    var status by remember(store) { mutableStateOf(DeviceStatus.read(context, store)) }
+    var signedIn by remember(store) { mutableStateOf(Session.isActive) }
     var log by remember { mutableStateOf(listOf<String>()) }
     var busy by remember { mutableStateOf(false) }
 
     fun say(msg: String) { log = (listOf(msg) + log).take(30) }
     fun refresh() {
-        account = store.load()
-        status = DeviceStatus.read(context)
+        entries = registry.list()
+        // Never reopen an account that was just removed (that would recreate its database).
+        val live = store?.takeIf { s -> entries.any { it.id == s.accountId } }
+        account = live?.load()
+        status = DeviceStatus.read(context, live)
         signedIn = Session.isActive
+    }
+    fun switchTo(id: String?) {
+        registry.activeId = id
+        activeId = id
+        entries = registry.list()
     }
 
     /** Runs Keystore / network work in the background; shows the result or the error. */
@@ -86,134 +118,164 @@ fun ConnectionScreen(store: AccountStore, incomingLink: String?, onLinkHandled: 
         }
     }
 
-    Column(
-        Modifier.fillMaxSize().safeDrawingPadding().verticalScroll(rememberScrollState()).padding(16.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
-        Text("SecureTasks", style = MaterialTheme.typography.titleLarge)
+    val activeEntry = entries.firstOrNull { it.id == activeId }
+    val stripe = activeEntry?.let { accountColor(it.colorIndex) } ?: Color.Gray
 
-        if (incomingLink != null) {
-            EnrollmentPrompt(
-                raw = incomingLink,
-                alreadyEnrolledWith = account?.serverUrl,
-                onAccept = { link ->
-                    store.saveEnrollment(link)
-                    say("✓ Now trusting ${link.serverUrl}")
-                    onLinkHandled()
-                    refresh()
-                },
-                onDismiss = onLinkHandled,
-            )
-        }
+    Column(Modifier.fillMaxSize().safeDrawingPadding()) {
+        Box(Modifier.fillMaxWidth().height(6.dp).background(stripe))
+        Column(
+            Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Text("SecureTasks", style = MaterialTheme.typography.titleLarge)
 
-        val acct = account
-        when {
-            acct == null -> Text(
-                "Not connected to a company server. On the laptop run infra/scripts/install.sh " +
-                    "and open the link it prints (adb command or QR code).",
-            )
+            AccountBar(entries, activeId, busy) { id -> switchTo(id); say("Switched to ${registry.list().firstOrNull { it.id == id }?.label}") }
 
-            acct.email == null -> RegisterCard(
-                busy = busy,
-                onSendCode = { email, password, setupCode, onSent ->
-                    task("Send code") {
-                        val api = ApiClient(acct, store)
-                        val r = api.enrollStart(
-                            EnrollStartRequest(
-                                email = email,
-                                password = password,
-                                csrPem = DeviceIdentity.csrPem(),
-                                setupCode = setupCode.ifBlank { null },
-                            ),
-                        )
-                        onSent(r.enrollmentId)
-                        val what = if (r.mode == "reenroll") "Moving your account to this phone." else "Creating your account."
-                        "$what Code sent to $email (demo: open http://127.0.0.1:8025 on the laptop)."
-                    }
-                },
-                onConfirm = { enrollmentId, code, password ->
-                    task("Confirm") {
-                        val r = ApiClient(acct, store).enrollFinish(EnrollFinishRequest(enrollmentId, code))
-                        val ca = DeviceIdentity.installChainPem(r.certChainPem, acct.caPinSha256)
-                        store.saveCaCert(ca)
-                        store.saveUser(r.user)
-                        // New client: the certificate must be presented from the first byte.
-                        store.startSession(ApiClient(store.load()!!, store).login(password))
-                        "Phone registered and signed in as ${r.user.email} (${r.user.role})."
-                    }
-                },
-            )
-
-            !signedIn -> LoginCard(
-                email = acct.email ?: "",
-                busy = busy,
-                onLogin = { password ->
-                    task("Sign in") {
-                        val r = ApiClient(acct, store).login(password)
-                        store.startSession(r)
-                        "Signed in as ${r.user.email} (${r.user.role})."
-                    }
-                },
-            )
-
-            else -> {
-                HomeCard(
-                    email = Session.user?.email ?: acct.email ?: "",
-                    role = Session.user?.role ?: acct.role ?: "?",
-                    busy = busy,
-                    onCheck = {
-                        task("Check") {
-                            val api = ApiClient(acct, store)
-                            val me = try {
-                                api.me(Session.token ?: error("Not signed in"))
-                            } catch (e: ApiClient.ApiError) {
-                                if (e.httpStatus == 401) store.endSession() // expired or ended on the server
-                                throw e
-                            }
-                            val hs = api.lastHandshake
-                            "Server confirms: ${me.email} (${me.role}) over ${hs?.tlsVersion?.javaName} " +
-                                "${hs?.cipherSuite?.javaName}, session tied to this phone's certificate."
-                        }
+            if (incomingLink != null) {
+                EnrollmentPrompt(
+                    raw = incomingLink,
+                    onAccept = { link ->
+                        // A link always ADDS an account; it never replaces a trusted server.
+                        val entry = registry.add(label = "new · ${link.serverHost}")
+                        AccountStore(context, entry.id).saveEnrollment(link)
+                        switchTo(entry.id)
+                        say("✓ Added an account slot for ${link.serverUrl}. Create or move your account below.")
+                        onLinkHandled()
                     },
-                    onSignOut = {
-                        task("Sign out") {
-                            Session.token?.let { runCatching { ApiClient(acct, store).logout(it) } }
-                            store.endSession()
-                            "Signed out."
-                        }
-                    },
-                )
-                OrgSection(
-                    api = { ApiClient(store.load() ?: acct, store) },
-                    token = Session.token ?: "",
-                    busy = busy,
-                    run = { label, block -> task(label, block) },
+                    onDismiss = onLinkHandled,
                 )
             }
+
+            val acct = account
+            when {
+                store == null || acct == null -> Text(
+                    "No accounts on this phone yet. On the laptop run infra/scripts/install.sh and open the " +
+                        "link it prints (adb command or QR code), or open an invite link from an email.",
+                )
+
+                acct.email == null -> RegisterCard(
+                    busy = busy,
+                    onSendCode = { email, password, setupCode, onSent ->
+                        task("Send code") {
+                            val r = ApiClient(acct, store).enrollStart(
+                                EnrollStartRequest(
+                                    email = email,
+                                    password = password,
+                                    csrPem = store.identity.csrPem(),
+                                    setupCode = setupCode.ifBlank { null },
+                                ),
+                            )
+                            onSent(r.enrollmentId)
+                            val what = if (r.mode == "reenroll") "Moving your account to this phone." else "Creating your account."
+                            "$what Code sent to $email (demo: open http://127.0.0.1:8025 on the laptop)."
+                        }
+                    },
+                    onConfirm = { enrollmentId, code, password ->
+                        task("Confirm") {
+                            val r = ApiClient(acct, store).enrollFinish(EnrollFinishRequest(enrollmentId, code))
+                            val ca = store.identity.installChainPem(r.certChainPem, acct.caPinSha256)
+                            store.saveCaCert(ca)
+                            store.saveUser(r.user)
+                            registry.setLabel(store.accountId, r.user.email)
+                            // New client: the certificate must be presented from the first byte.
+                            store.startSession(ApiClient(store.load()!!, store).login(password))
+                            "Phone registered and signed in as ${r.user.email} (${r.user.role})."
+                        }
+                    },
+                )
+
+                !signedIn -> LoginCard(
+                    email = acct.email ?: "",
+                    busy = busy,
+                    onLogin = { password ->
+                        task("Sign in") {
+                            val r = ApiClient(acct, store).login(password)
+                            store.startSession(r)
+                            "Signed in as ${r.user.email} (${r.user.role})."
+                        }
+                    },
+                )
+
+                else -> {
+                    HomeCard(
+                        email = Session.user?.email ?: acct.email ?: "",
+                        role = Session.user?.role ?: acct.role ?: "?",
+                        busy = busy,
+                        onCheck = {
+                            task("Check") {
+                                val api = ApiClient(acct, store)
+                                val me = try {
+                                    api.me(Session.token ?: error("Not signed in"))
+                                } catch (e: ApiClient.ApiError) {
+                                    if (e.httpStatus == 401) store.endSession() // expired or ended on the server
+                                    throw e
+                                }
+                                val hs = api.lastHandshake
+                                "Server confirms: ${me.email} (${me.role}) over ${hs?.tlsVersion?.javaName} " +
+                                    "${hs?.cipherSuite?.javaName}, session tied to this account's certificate."
+                            }
+                        },
+                        onSignOut = {
+                            task("Sign out") {
+                                Session.token?.let { runCatching { ApiClient(acct, store).logout(it) } }
+                                store.endSession()
+                                "Signed out."
+                            }
+                        },
+                    )
+                    OrgSection(
+                        api = { ApiClient(store.load() ?: acct, store) },
+                        token = Session.token ?: "",
+                        busy = busy,
+                        run = { label, block -> task(label, block) },
+                    )
+                }
+            }
+
+            if (store != null) {
+                OutlinedButton(
+                    enabled = !busy,
+                    onClick = {
+                        val id = store.accountId
+                        task("Remove") {
+                            store.destroy()
+                            registry.remove(id)
+                            withContext(Dispatchers.Main) { switchTo(registry.activeId) }
+                            "Removed the account from this phone: its keys and encrypted database are destroyed."
+                        }
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                ) { Text("Remove this account from the phone") }
+            }
+
+            StatusCard(status, account)
+
+            HorizontalDivider()
+            log.forEach { Text(it, fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.bodySmall) }
         }
-
-        if (acct != null) {
-            OutlinedButton(
-                enabled = !busy,
-                onClick = {
-                    task("Forget") {
-                        DeviceIdentity.deleteKey()
-                        store.clear()
-                        "Forgot the server, destroyed this phone's keys and its encrypted database."
-                    }
-                },
-                modifier = Modifier.fillMaxWidth(),
-            ) { Text("Forget server") }
-        }
-
-        StatusCard(status, account)
-
-        HorizontalDivider()
-        log.forEach { Text(it, fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.bodySmall) }
     }
 }
 
 // ------------------------------------------------------------------- cards
+
+@Composable
+private fun AccountBar(entries: List<AccountRegistry.Entry>, activeId: String?, busy: Boolean, onSelect: (String) -> Unit) {
+    if (entries.isEmpty()) return
+    Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        entries.forEach { e ->
+            val color = accountColor(e.colorIndex)
+            if (e.id == activeId) {
+                Button(onClick = {}, colors = ButtonDefaults.buttonColors(containerColor = color)) { Text(e.label) }
+            } else {
+                OutlinedButton(enabled = !busy, onClick = { onSelect(e.id) }) { Text(e.label, color = color) }
+            }
+        }
+    }
+    Text(
+        "To add an account, open an enrollment or invite link (QR code, email or adb).",
+        style = MaterialTheme.typography.bodySmall,
+    )
+}
 
 @Composable
 private fun RegisterCard(
@@ -315,34 +377,22 @@ private fun HomeCard(email: String, role: String, busy: Boolean, onCheck: () -> 
 }
 
 @Composable
-private fun EnrollmentPrompt(
-    raw: String,
-    alreadyEnrolledWith: String?,
-    onAccept: (EnrollmentLink) -> Unit,
-    onDismiss: () -> Unit,
-) {
+private fun EnrollmentPrompt(raw: String, onAccept: (EnrollmentLink) -> Unit, onDismiss: () -> Unit) {
     val parsed = remember(raw) { runCatching { EnrollmentLink.parse(raw) } }
     Card(Modifier.fillMaxWidth()) {
         Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             val link = parsed.getOrNull()
-            when {
-                link == null -> Text("Rejected link: ${parsed.exceptionOrNull()?.message}")
-                alreadyEnrolledWith != null -> Text(
-                    "This phone is already connected to $alreadyEnrolledWith. If the link is an invite for the " +
-                        "account on this phone, just sign in: it's under \"Invites for you\". For another person's " +
-                        "account, use \"Forget server\" first; links never silently replace a trusted server.",
-                )
-                else -> {
-                    Text("Trust this company server?", style = MaterialTheme.typography.titleMedium)
-                    Text("Server: ${link.serverUrl}")
-                    Text("Company CA fingerprint (compare with the install output):")
-                    Text(link.fingerprintForHumans(), fontFamily = FontFamily.Monospace)
-                }
+            if (link == null) {
+                Text("Rejected link: ${parsed.exceptionOrNull()?.message}")
+            } else {
+                Text("Add an account on this company server?", style = MaterialTheme.typography.titleMedium)
+                Text("Server: ${link.serverUrl}")
+                Text("Company CA fingerprint (compare with the install output):")
+                Text(link.fingerprintForHumans(), fontFamily = FontFamily.Monospace)
+                if (link.inviteToken != null) Text("This link comes with an invite.", style = MaterialTheme.typography.bodySmall)
             }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                if (link != null && alreadyEnrolledWith == null) {
-                    Button(onClick = { onAccept(link) }) { Text("Trust") }
-                }
+                if (link != null) Button(onClick = { onAccept(link) }) { Text("Trust and add account") }
                 OutlinedButton(onClick = onDismiss) { Text("Dismiss") }
             }
         }
@@ -353,12 +403,12 @@ private fun EnrollmentPrompt(
 private fun StatusCard(s: DeviceStatus, account: AccountStore.Account?) {
     Card(Modifier.fillMaxWidth()) {
         Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            Text("Security status", style = MaterialTheme.typography.titleSmall)
+            Text("Security status (this account)", style = MaterialTheme.typography.titleSmall)
             Text("Server: ${account?.serverUrl ?: "—"}")
             Text("Account: ${account?.email?.let { "$it (${account.role})" } ?: "—"}")
-            Text("Phone key: ${s.keyLocation ?: "none yet"}")
-            Text("Phone certificate: ${s.certSummary ?: "none yet"}")
-            Text("Local database: encrypted (SQLCipher), key in ${Vault.keyLocation ?: "—"}, only while unlocked")
+            Text("Account key: ${s.keyLocation ?: "none yet"}")
+            Text("Account certificate: ${s.certSummary ?: "none yet"}")
+            Text("Local database: encrypted (SQLCipher), key in ${s.dbKeyLocation ?: "—"}, only while unlocked")
             Text("StrongBox on this phone: ${if (s.strongBox) "available" else "not available"}")
             Text("USB debugging: ${if (s.adbEnabled) "ON (fine for development)" else "off"}")
             Text("Security patch: ${s.patch}")
@@ -369,19 +419,21 @@ private fun StatusCard(s: DeviceStatus, account: AccountStore.Account?) {
 private data class DeviceStatus(
     val keyLocation: String?,
     val certSummary: String?,
+    val dbKeyLocation: String?,
     val strongBox: Boolean,
     val adbEnabled: Boolean,
     val patch: String,
 ) {
     companion object {
-        fun read(context: Context): DeviceStatus {
-            val leaf = runCatching { DeviceIdentity.signedChain() }.getOrNull()?.firstOrNull()
+        fun read(context: Context, store: AccountStore?): DeviceStatus {
+            val leaf = runCatching { store?.identity?.signedChain() }.getOrNull()?.firstOrNull()
             return DeviceStatus(
-                keyLocation = runCatching { DeviceIdentity.keyLocation() }.getOrNull(),
+                keyLocation = runCatching { store?.identity?.keyLocation() }.getOrNull(),
                 certSummary = leaf?.let {
                     "${it.subjectX500Principal.name}, expires " +
                         DateFormat.getDateInstance(DateFormat.MEDIUM).format(it.notAfter)
                 },
+                dbKeyLocation = store?.databaseKeyLocation,
                 strongBox = context.packageManager.hasSystemFeature(PackageManager.FEATURE_STRONGBOX_KEYSTORE),
                 adbEnabled = Settings.Global.getInt(context.contentResolver, Settings.Global.ADB_ENABLED, 0) == 1,
                 patch = Build.VERSION.SECURITY_PATCH,

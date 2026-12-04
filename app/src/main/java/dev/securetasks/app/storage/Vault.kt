@@ -1,6 +1,7 @@
 package dev.securetasks.app.storage
 
 import android.content.Context
+import android.content.SharedPreferences
 import android.os.Build
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyInfo
@@ -19,23 +20,18 @@ import javax.crypto.SecretKeyFactory
 import javax.crypto.spec.GCMParameterSpec
 
 /**
- * The account's encrypted local database (SQLCipher, AES-256).
+ * One account's encrypted local database (SQLCipher, AES-256). Every account has its own.
  *
  * - The database key is 32 random bytes, used directly (no password, so no slow key derivation).
  * - That key is stored only encrypted ("wrapped") by an AES-256-GCM key inside the Keystore,
  *   StrongBox if available. The Keystore key works only while the phone is unlocked.
  * - wipe() destroys the Keystore key: even a copy of the database file becomes unreadable.
- *
- * One account for now ("acct_default"); the account switcher adds one Vault per account.
  */
-object Vault {
-    private const val TAG = "Vault"
-    private const val ACCOUNT = "acct_default"
-    private const val DB_NAME = "$ACCOUNT.db"
-    private const val WRAP_ALIAS = "$ACCOUNT.db_wrap"
-    private const val PREFS = "$ACCOUNT.vault"
-    private const val PREF_WRAPPED = "wrapped_db_key"
-    private const val ANDROID_KEYSTORE = "AndroidKeyStore"
+class Vault private constructor(accountId: String) {
+
+    private val dbName = "acct_$accountId.db"
+    private val wrapAlias = "acct_$accountId.db_wrap"
+    private val prefsName = "acct_$accountId.vault"
 
     private var helper: SupportSQLiteOpenHelper? = null
 
@@ -51,7 +47,7 @@ object Vault {
         System.loadLibrary("sqlcipher")
         val passphrase = loadOrCreateKey(app)
         val config = SupportSQLiteOpenHelper.Configuration.builder(app)
-            .name(DB_NAME)
+            .name(dbName)
             .callback(Schema)
             .build()
         val h = SupportOpenHelperFactory(passphrase).create(config)
@@ -65,16 +61,17 @@ object Vault {
         val app = context.applicationContext
         runCatching { helper?.close() }
         helper = null
-        runCatching { keyStore().deleteEntry(WRAP_ALIAS) }
-        app.deleteDatabase(DB_NAME)
-        app.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().clear().commit()
+        runCatching { keyStore().deleteEntry(wrapAlias) }
+        app.deleteDatabase(dbName)
+        app.getSharedPreferences(prefsName, Context.MODE_PRIVATE).edit().clear().commit()
+        app.deleteSharedPreferences(prefsName)
         keyLocation = null
     }
 
     // ------------------------------------------------------------------ key handling
 
     private fun loadOrCreateKey(app: Context): ByteArray {
-        val prefs = app.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        val prefs = app.getSharedPreferences(prefsName, Context.MODE_PRIVATE)
         val stored = prefs.getString(PREF_WRAPPED, null)
 
         val raw: ByteArray = if (stored != null) {
@@ -83,13 +80,13 @@ object Vault {
             } catch (e: Exception) {
                 // Key gone or invalidated (e.g. screen lock removed): the old data can't be read anymore.
                 Log.w(TAG, "Database key unusable, starting with an empty database", e)
-                runCatching { keyStore().deleteEntry(WRAP_ALIAS) }
-                app.deleteDatabase(DB_NAME)
-                createAndStore(app, prefs)
+                runCatching { keyStore().deleteEntry(wrapAlias) }
+                app.deleteDatabase(dbName)
+                createAndStore(prefs)
             }
         } else {
-            app.deleteDatabase(DB_NAME) // a file without its key is useless
-            createAndStore(app, prefs)
+            app.deleteDatabase(dbName) // a file without its key is useless
+            createAndStore(prefs)
         }
         keyLocation = describeKey()
 
@@ -99,7 +96,7 @@ object Vault {
         return "x'$hex'".toByteArray(Charsets.US_ASCII)
     }
 
-    private fun createAndStore(app: Context, prefs: android.content.SharedPreferences): ByteArray {
+    private fun createAndStore(prefs: SharedPreferences): ByteArray {
         val raw = ByteArray(32).also { SecureRandom().nextBytes(it) }
         createWrapKey()
         prefs.edit().putString(PREF_WRAPPED, wrap(raw)).commit()
@@ -109,9 +106,9 @@ object Vault {
     private fun keyStore(): KeyStore = KeyStore.getInstance(ANDROID_KEYSTORE).apply { load(null) }
 
     private fun createWrapKey() {
-        runCatching { keyStore().deleteEntry(WRAP_ALIAS) }
+        runCatching { keyStore().deleteEntry(wrapAlias) }
         fun generate(strongBox: Boolean) {
-            val spec = KeyGenParameterSpec.Builder(WRAP_ALIAS, KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT)
+            val spec = KeyGenParameterSpec.Builder(wrapAlias, KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT)
                 .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
                 .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
                 .setKeySize(256)
@@ -131,7 +128,7 @@ object Vault {
         }
     }
 
-    private fun wrapKey(): SecretKey = keyStore().getKey(WRAP_ALIAS, null) as SecretKey
+    private fun wrapKey(): SecretKey = keyStore().getKey(wrapAlias, null) as SecretKey
 
     /** Returns "<iv b64>:<ciphertext b64>". The Keystore picks a fresh random IV. */
     private fun wrap(raw: ByteArray): String {
@@ -197,5 +194,16 @@ object Vault {
         override fun onUpgrade(db: SupportSQLiteDatabase, oldVersion: Int, newVersion: Int) {
             // Versioned migrations arrive with the task tables (milestone 4).
         }
+    }
+
+    companion object {
+        private const val TAG = "Vault"
+        private const val PREF_WRAPPED = "wrapped_db_key"
+        private const val ANDROID_KEYSTORE = "AndroidKeyStore"
+        private val open = HashMap<String, Vault>()
+
+        /** One Vault object per account, so the database is opened only once. */
+        @Synchronized
+        fun of(accountId: String): Vault = open.getOrPut(accountId) { Vault(accountId) }
     }
 }

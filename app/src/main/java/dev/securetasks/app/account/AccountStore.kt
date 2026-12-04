@@ -1,6 +1,7 @@
 package dev.securetasks.app.account
 
 import android.content.Context
+import dev.securetasks.app.identity.DeviceIdentity
 import dev.securetasks.app.storage.Vault
 import dev.securetasks.shared.EnrollmentLink
 import dev.securetasks.shared.LoginResponse
@@ -11,27 +12,32 @@ import java.security.cert.X509Certificate
 import java.util.Base64
 
 /**
- * The account's settings and session, stored in the encrypted database (see Vault).
- * Same functions as before, so the screens didn't need to know the storage changed.
+ * One account's settings and session, stored in that account's encrypted database (see Vault),
+ * plus its own TLS key (see DeviceIdentity). Accounts never share anything.
  */
-class AccountStore(context: Context) {
+class AccountStore(context: Context, val accountId: String) {
 
     class Account(
         val serverUrl: String,
         val caPinSha256: ByteArray,
         val caCert: X509Certificate?,
-        /** Set once this phone is registered to an account on the server. */
+        /** Set once this account is registered on the server. */
         val email: String?,
         val role: String?,
     )
 
     private val app = context.applicationContext
+    private val vault = Vault.of(accountId)
+    val identity = DeviceIdentity(accountId)
+
+    /** Where this account's database key lives, for the status screen. */
+    val databaseKeyLocation: String? get() = vault.keyLocation
 
     init {
-        migrateFromPlainSettings()
+        if (accountId == "default") migrateFromPlainSettings()
     }
 
-    private fun db() = Vault.db(app)
+    private fun db() = vault.db(app)
 
     fun load(): Account? {
         db().query("SELECT server_url, ca_pin, ca_cert, email, role FROM account WHERE id = 1").use { c ->
@@ -74,8 +80,9 @@ class AccountStore(context: Context) {
         )
     }
 
-    /** Called at app start: brings back a session that hasn't expired yet. */
+    /** Called when the app starts or switches to this account: brings back a session that hasn't expired. */
     fun restoreSession() {
+        Session.clear()
         db().query("SELECT token, user_id, email, role, expires_at FROM session WHERE id = 1").use { c ->
             if (!c.moveToFirst()) return
             val expires = c.getLong(4)
@@ -92,15 +99,16 @@ class AccountStore(context: Context) {
         db().execSQL("DELETE FROM session")
     }
 
-    /** Forget everything about this account on this phone (crypto-shredding). */
-    fun clear() {
+    /** Remove this account from the phone: destroy its keys and its encrypted database. */
+    fun destroy() {
         Session.clear()
-        Vault.wipe(app)
+        identity.deleteKey()
+        vault.wipe(app)
     }
 
     // ------------------------------------------------------------------ migration
 
-    /** Milestones 1-2a kept these values in plain settings: move them in once, then delete them. */
+    /** Milestones 1-2a kept the single account in plain settings: move it in once, then delete them. */
     private fun migrateFromPlainSettings() {
         val old = app.getSharedPreferences("account_default", Context.MODE_PRIVATE)
         val url = old.getString("server_url", null) ?: return

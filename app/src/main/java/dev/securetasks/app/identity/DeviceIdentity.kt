@@ -25,30 +25,31 @@ import java.security.spec.ECGenParameterSpec
 import java.util.Base64
 
 /**
- * The phone's TLS client key (mutual TLS). The private key is created inside the Keystore and
- * never leaves it; the server signs a certificate for it during registration.
+ * One account's TLS client key (mutual TLS). Every account on the phone has its own.
+ * The private key is created inside the Keystore and never leaves it; the server signs a
+ * certificate for it during registration.
  *
  * Kept in the regular secure environment (TEE), not StrongBox, on purpose: it signs on every
  * TLS handshake, StrongBox is slow, and TLS needs DIGEST_NONE which StrongBox may not offer.
- * StrongBox is reserved for the long-lived signing keys of later milestones.
  */
-object DeviceIdentity {
-    const val TLS_KEY_ALIAS = "acct_default.tls_client"
-    private const val ANDROID_KEYSTORE = "AndroidKeyStore"
+class DeviceIdentity(accountId: String) {
+
+    /** Keystore alias. The first account ever ("default") keeps its pre-switcher name. */
+    val tlsAlias = "acct_$accountId.tls_client"
 
     private fun keyStore(): KeyStore = KeyStore.getInstance(ANDROID_KEYSTORE).apply { load(null) }
 
-    fun hasKey(): Boolean = keyStore().containsAlias(TLS_KEY_ALIAS)
+    fun hasKey(): Boolean = keyStore().containsAlias(tlsAlias)
 
     /** A signed chain is leaf + company CA; before that, Android holds a self-signed placeholder. */
     fun signedChain(): List<X509Certificate>? =
-        keyStore().getCertificateChain(TLS_KEY_ALIAS)
+        keyStore().getCertificateChain(tlsAlias)
             ?.map { it as X509Certificate }
             ?.takeIf { it.size >= 2 }
 
     fun createKeyIfMissing() {
         if (hasKey()) return
-        val spec = KeyGenParameterSpec.Builder(TLS_KEY_ALIAS, KeyProperties.PURPOSE_SIGN)
+        val spec = KeyGenParameterSpec.Builder(tlsAlias, KeyProperties.PURPOSE_SIGN)
             .setAlgorithmParameterSpec(ECGenParameterSpec("secp256r1"))
             // DIGEST_NONE is required: Android's TLS stack hashes first, then asks the key to sign.
             .setDigests(KeyProperties.DIGEST_NONE, KeyProperties.DIGEST_SHA256)
@@ -62,7 +63,7 @@ object DeviceIdentity {
     @Suppress("DEPRECATION")
     fun keyLocation(): String? {
         if (!hasKey()) return null
-        val key = keyStore().getKey(TLS_KEY_ALIAS, null) as PrivateKey
+        val key = keyStore().getKey(tlsAlias, null) as PrivateKey
         val info = KeyFactory.getInstance(key.algorithm, ANDROID_KEYSTORE).getKeySpec(key, KeyInfo::class.java)
         return if (Build.VERSION.SDK_INT >= 31) {
             when (info.securityLevel) {
@@ -78,8 +79,8 @@ object DeviceIdentity {
     fun csrPem(): String {
         createKeyIfMissing()
         val ks = keyStore()
-        val privateKey = ks.getKey(TLS_KEY_ALIAS, null) as PrivateKey
-        val publicKey = ks.getCertificate(TLS_KEY_ALIAS).publicKey
+        val privateKey = ks.getKey(tlsAlias, null) as PrivateKey
+        val publicKey = ks.getCertificate(tlsAlias).publicKey
         val csr = PKCS10CertificationRequestBuilder(
             X500Name("CN=new-device"),
             SubjectPublicKeyInfo.getInstance(publicKey.encoded),
@@ -91,7 +92,7 @@ object DeviceIdentity {
 
     /**
      * Installs the chain the server returned. Refuses it unless:
-     *  - the leaf certifies *this* phone's key,
+     *  - the leaf certifies *this* account's key,
      *  - the last certificate is the company CA whose fingerprint we pinned at enrollment,
      *  - the CA really signed the leaf, it's valid now, and it's a client certificate.
      * Returns the CA certificate so the caller can store it as the trust anchor.
@@ -103,7 +104,7 @@ object DeviceIdentity {
         val (leaf, ca) = certs
 
         val ks = keyStore()
-        val devicePublic = ks.getCertificate(TLS_KEY_ALIAS)?.publicKey ?: error("No device key")
+        val devicePublic = ks.getCertificate(tlsAlias)?.publicKey ?: error("No device key")
         require(leaf.publicKey.encoded.contentEquals(devicePublic.encoded)) { "Certificate is for a different key" }
         require(MessageDigest.isEqual(Pins.spkiSha256(ca), expectedCaPin)) { "Chain is not from the pinned company CA" }
         require(ca.basicConstraints >= 0) { "Issuer is not a CA certificate" }
@@ -111,25 +112,29 @@ object DeviceIdentity {
         leaf.checkValidity()
         require(leaf.extendedKeyUsage?.contains(Pins.EKU_CLIENT_AUTH) == true) { "Certificate is not for client authentication" }
 
-        val privateKey = ks.getKey(TLS_KEY_ALIAS, null) as PrivateKey
-        ks.setKeyEntry(TLS_KEY_ALIAS, privateKey, null, arrayOf(leaf, ca))
+        val privateKey = ks.getKey(tlsAlias, null) as PrivateKey
+        ks.setKeyEntry(tlsAlias, privateKey, null, arrayOf(leaf, ca))
         return ca
     }
 
     fun deleteKey() {
         val ks = keyStore()
-        if (ks.containsAlias(TLS_KEY_ALIAS)) ks.deleteEntry(TLS_KEY_ALIAS)
+        if (ks.containsAlias(tlsAlias)) ks.deleteEntry(tlsAlias)
     }
 
-    /** Bouncy Castle ContentSigner backed by the Keystore key. No "BC" provider is registered. */
-    private class KeystoreEcdsaSigner(private val key: PrivateKey) : ContentSigner {
-        private val buffer = ByteArrayOutputStream()
-        override fun getAlgorithmIdentifier() = AlgorithmIdentifier(X9ObjectIdentifiers.ecdsa_with_SHA256)
-        override fun getOutputStream(): OutputStream = buffer
-        override fun getSignature(): ByteArray = Signature.getInstance("SHA256withECDSA").run {
-            initSign(key)
-            update(buffer.toByteArray())
-            sign()
-        }
+    private companion object {
+        const val ANDROID_KEYSTORE = "AndroidKeyStore"
+    }
+}
+
+/** Bouncy Castle ContentSigner backed by a Keystore key. No "BC" provider is registered. */
+private class KeystoreEcdsaSigner(private val key: PrivateKey) : ContentSigner {
+    private val buffer = ByteArrayOutputStream()
+    override fun getAlgorithmIdentifier() = AlgorithmIdentifier(X9ObjectIdentifiers.ecdsa_with_SHA256)
+    override fun getOutputStream(): OutputStream = buffer
+    override fun getSignature(): ByteArray = Signature.getInstance("SHA256withECDSA").run {
+        initSign(key)
+        update(buffer.toByteArray())
+        sign()
     }
 }
