@@ -2,6 +2,7 @@ package dev.securetasks.app.net
 
 import dev.securetasks.app.account.AccountStore
 import dev.securetasks.shared.ApprovalsResponse
+import dev.securetasks.shared.AuditResponse
 import dev.securetasks.shared.CertifyRequest
 import dev.securetasks.shared.CreateInviteRequest
 import dev.securetasks.shared.EnrollFinishRequest
@@ -18,6 +19,8 @@ import dev.securetasks.shared.OkResponse
 import dev.securetasks.shared.OrgResponse
 import dev.securetasks.shared.Protocol
 import dev.securetasks.shared.RegisterIdentityRequest
+import dev.securetasks.shared.TaskActionRequest
+import dev.securetasks.shared.TasksResponse
 import dev.securetasks.shared.UserDto
 import dev.securetasks.shared.WhoAmIResponse
 import kotlinx.coroutines.Dispatchers
@@ -119,6 +122,14 @@ class ApiClient(account: AccountStore.Account, store: AccountStore) {
     suspend fun approvals(token: String): ApprovalsResponse = get("/approvals", token)
 
     suspend fun approve(token: String, req: CertifyRequest): OkResponse = post("/approvals", req, token)
+
+    suspend fun tasks(token: String): TasksResponse = get("/tasks", token)
+
+    suspend fun auditMine(token: String): AuditResponse = get("/audit/mine", token)
+
+    suspend fun auditChain(token: String): AuditResponse = get("/audit/chain", token)
+
+    suspend fun taskAction(token: String, req: TaskActionRequest): OkResponse = post("/tasks/actions", req, token)
 
     // ---------------------------------------------------------------- plumbing
 

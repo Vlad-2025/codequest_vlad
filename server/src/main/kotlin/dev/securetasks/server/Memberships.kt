@@ -6,6 +6,7 @@ import dev.securetasks.shared.CertifyRequest
 import dev.securetasks.shared.Membership
 import dev.securetasks.shared.OkResponse
 import dev.securetasks.shared.RegisterIdentityRequest
+import dev.securetasks.shared.TaskActions
 import dev.securetasks.shared.UserDto
 import io.ktor.http.HttpStatusCode
 import org.bouncycastle.asn1.ASN1ObjectIdentifier
@@ -48,6 +49,7 @@ class Memberships(private val ds: DataSource, private val serverUrl: String) {
             c.prepareStatement(
                 "UPDATE users SET identity_key = ?, membership = CASE WHEN role = 'admin' THEN 'certified' ELSE membership END WHERE id = ?",
             ).use { ps -> ps.setBytes(1, der); ps.setObject(2, myId); ps.executeUpdate() }
+            AuditLog.append(c, myId, "signing_key_registered", Membership.keySha256(req.publicKey).take(16))
             log.info("Signing key registered for {}", me.email)
         }
         return OkResponse()
@@ -124,6 +126,7 @@ class Memberships(private val ds: DataSource, private val serverUrl: String) {
                 ps.executeUpdate()
             }
             c.prepareStatement("UPDATE users SET membership = 'certified' WHERE id = ?").use { it.setObject(1, subjectId); it.executeUpdate() }
+            AuditLog.append(c, myId, "member_approved", subjectId.toString(), TaskActions.hash(req.statement))
             log.info("{} approved {}", me.email, subject.email)
         }
         return OkResponse()

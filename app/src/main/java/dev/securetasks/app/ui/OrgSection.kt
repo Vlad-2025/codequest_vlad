@@ -34,6 +34,7 @@ import dev.securetasks.shared.InvitesResponse
 import dev.securetasks.shared.Membership
 import dev.securetasks.shared.PersonDto
 import dev.securetasks.shared.Relationship
+import dev.securetasks.shared.TaskActions
 import java.text.DateFormat
 import java.util.Date
 
@@ -152,6 +153,7 @@ fun OrgSection(
                                     subtitle = "Safety code $code",
                                 )
                                 client.approve(token, CertifyRequest(w.subjectId, statement, signature))
+                                store.audit("member_approved", w.subjectId, TaskActions.hash(statement))
                                 "Approved ${w.email} with your fingerprint."
                             }
                         },
@@ -187,6 +189,7 @@ fun OrgSection(
                     val rel = relationship
                     reload("Invite") { client ->
                         client.createInvite(token, target, rel)
+                        store.audit("invite_sent_$rel", target)
                         email = ""
                         "Invite sent to $target (demo inbox: http://127.0.0.1:8025)."
                     }
@@ -207,10 +210,18 @@ fun OrgSection(
                     Text("${inv.inviterEmail} invited you $what · expires ${date(inv.expiresAtMillis)}")
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Button(enabled = !busy, onClick = {
-                            reload("Accept") { it.respondInvite(token, inv.id, accept = true); "Accepted ${inv.inviterEmail}'s invite." }
+                            reload("Accept") {
+                                it.respondInvite(token, inv.id, accept = true)
+                                store.audit("invite_accepted_${inv.relationship}", inv.id)
+                                "Accepted ${inv.inviterEmail}'s invite."
+                            }
                         }) { Text("Accept") }
                         OutlinedButton(enabled = !busy, onClick = {
-                            reload("Decline") { it.respondInvite(token, inv.id, accept = false); "Declined ${inv.inviterEmail}'s invite." }
+                            reload("Decline") {
+                                it.respondInvite(token, inv.id, accept = false)
+                                store.audit("invite_declined", inv.id)
+                                "Declined ${inv.inviterEmail}'s invite."
+                            }
                         }) { Text("Decline") }
                     }
                     HorizontalDivider()

@@ -216,6 +216,12 @@ class Accounts(private val ds: DataSource, private val ca: DeviceCa, private val
                 ps.executeUpdate()
             }
             deleteEnrollment()
+            val what = when {
+                p.userId != null -> "account_moved_to_new_phone"
+                user.role == "admin" -> "admin_created_with_setup_code"
+                else -> "account_created"
+            }
+            AuditLog.append(c, user.id, what, user.email)
             log.info("Device {} registered for user {} ({})", issued.sha256Hex.take(16), user.id, user.role)
             EnrollFinishResponse(issued.chainPem, user.toDto())
         }
@@ -255,6 +261,7 @@ class Accounts(private val ds: DataSource, private val ca: DeviceCa, private val
                     if (failed >= MAX_LOGIN_FAILURES) "UPDATE users SET failed_logins = 0, locked_until = now() + interval '15 minutes' WHERE id = ?"
                     else "UPDATE users SET failed_logins = failed_logins + 1 WHERE id = ?",
                 ).use { it.setObject(1, row.user.id); it.executeUpdate() }
+                AuditLog.append(c, row.user.id, if (failed >= MAX_LOGIN_FAILURES) "login_failed_locked" else "login_failed", fp.take(16))
                 failure = ApiException.unauthorized("bad_credentials", "Wrong password.")
                 return@tx null
             }
@@ -269,6 +276,7 @@ class Accounts(private val ds: DataSource, private val ca: DeviceCa, private val
                 ps.setTimestamp(4, Timestamp(expiresAt))
                 ps.executeUpdate()
             }
+            AuditLog.append(c, row.user.id, "login", fp.take(16))
             LoginResponse(token, expiresAt, row.user.toDto())
         }
         failure?.let { throw it }

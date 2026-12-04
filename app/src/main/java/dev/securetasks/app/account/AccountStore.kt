@@ -4,8 +4,11 @@ import android.content.Context
 import dev.securetasks.app.identity.DeviceIdentity
 import dev.securetasks.app.identity.SigningKey
 import dev.securetasks.app.storage.Vault
+import dev.securetasks.shared.Audit
+import dev.securetasks.shared.AuditEntryDto
 import dev.securetasks.shared.EnrollmentLink
 import dev.securetasks.shared.LoginResponse
+import dev.securetasks.shared.TaskCrypto
 import dev.securetasks.shared.UserDto
 import java.io.ByteArrayInputStream
 import java.security.cert.CertificateFactory
@@ -78,11 +81,82 @@ class AccountStore(context: Context, val accountId: String) {
         db().execSQL("UPDATE account SET email = ?, role = ?, invite_token = NULL WHERE id = 1", arrayOf<Any?>(user.email, user.role))
     }
 
+    // ------------------------------------------------------------------ task encryption keys
+
+    /** This account's encryption key pair (created once, kept only in the encrypted database). */
+    fun encryptionKeys(): TaskCrypto.KeyPair {
+        db().query("SELECT x25519_private, mlkem_private FROM enc_keys WHERE id = 1").use { c ->
+            if (c.moveToFirst()) return TaskCrypto.KeyPair(c.getBlob(0), c.getBlob(1))
+        }
+        val kp = TaskCrypto.generateKeyPair()
+        db().execSQL("INSERT INTO enc_keys (id, x25519_private, mlkem_private) VALUES (1, ?, ?)", arrayOf<Any?>(kp.x25519Private, kp.mlkemPrivate))
+        return kp
+    }
+
+    fun cachedTaskKey(taskId: String): ByteArray? =
+        db().query("SELECT task_key FROM task_keys WHERE task_id = ?", arrayOf<Any?>(taskId)).use { c -> if (c.moveToFirst()) c.getBlob(0) else null }
+
+    fun cacheTaskKey(taskId: String, key: ByteArray) {
+        db().execSQL("INSERT OR REPLACE INTO task_keys (task_id, task_key) VALUES (?, ?)", arrayOf<Any?>(taskId, key))
+    }
+
+    /** Crypto-shredding on the phone: without this key the task can never be decrypted here again. */
+    fun forgetTaskKey(taskId: String) {
+        db().execSQL("DELETE FROM task_keys WHERE task_id = ?", arrayOf<Any?>(taskId))
+    }
+
+    /** Counter for signed statements: always higher than the last one, even after a clock change. */
+    @Synchronized
+    fun nextSeq(): Long {
+        val last = db().query("SELECT value FROM meta WHERE name = 'seq'").use { c -> if (c.moveToFirst()) c.getLong(0) else 0L }
+        val next = maxOf(last + 1, System.currentTimeMillis())
+        db().execSQL("INSERT OR REPLACE INTO meta (name, value) VALUES ('seq', ?)", arrayOf<Any?>(next))
+        return next
+    }
+
+    // ------------------------------------------------------------------ local audit log
+
+    /** Appends to this account's hash-chained log on the phone. */
+    @Synchronized
+    fun audit(action: String, target: String, statementHash: String? = null) {
+        val db = db()
+        val (lastSeq, lastHash) = db.query("SELECT seq, entry_hash FROM audit ORDER BY seq DESC LIMIT 1").use { c ->
+            if (c.moveToFirst()) c.getLong(0) to c.getString(1) else 0L to Audit.GENESIS
+        }
+        val seq = lastSeq + 1
+        val at = System.currentTimeMillis()
+        val actor = Session.user?.id ?: "-"
+        val st = statementHash ?: "-"
+        val hash = Audit.entryHash(lastHash, seq, at, actor, action, target, st)
+        db.execSQL(
+            "INSERT INTO audit (seq, at_millis, actor, action, target, statement_hash, prev_hash, entry_hash) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            arrayOf<Any?>(seq, at, actor, action, target, st, lastHash, hash),
+        )
+    }
+
+    fun auditEntries(): List<AuditEntryDto> =
+        db().query("SELECT seq, at_millis, actor, action, target, statement_hash, prev_hash, entry_hash FROM audit ORDER BY seq").use { c ->
+            val out = ArrayList<AuditEntryDto>()
+            while (c.moveToNext()) {
+                out += AuditEntryDto(c.getLong(0), c.getLong(1), c.getString(2), c.getString(3), c.getString(4),
+                    c.getString(5), c.getString(6), c.getString(7))
+            }
+            out
+        }
+
     // ------------------------------------------------------------------ trust decisions
 
     /** SHA-256 of the admin's signing key, remembered the first time this phone saw it. */
     fun trustedAdminKey(): String? =
         db().query("SELECT value FROM trust WHERE name = 'admin_key_sha256'").use { c -> if (c.moveToFirst()) c.getString(0) else null }
+
+    /** The server's audit-signing key, remembered the first time this phone saw it. */
+    fun trustedServerAuditKey(): String? =
+        db().query("SELECT value FROM trust WHERE name = 'server_audit_key'").use { c -> if (c.moveToFirst()) c.getString(0) else null }
+
+    fun rememberServerAuditKey(base64: String) {
+        db().execSQL("INSERT OR IGNORE INTO trust (name, value) VALUES ('server_audit_key', ?)", arrayOf<Any?>(base64))
+    }
 
     fun rememberAdminKey(sha256Hex: String) {
         db().execSQL("INSERT OR IGNORE INTO trust (name, value) VALUES ('admin_key_sha256', ?)", arrayOf<Any?>(sha256Hex))

@@ -21,6 +21,8 @@ dependencies {
     // Explicit: the automatic stdlib dependency was not added in this build (AGP 9 + Kotlin JVM side by side).
     api(libs.kotlin.stdlib)
     api(libs.serialization.json)
+    // Task encryption (X25519 + ML-KEM-768). Lightweight API only: no "BC" provider is ever registered.
+    implementation(libs.bouncycastle.prov)
     testImplementation(libs.kotlin.test.junit)
 }
 

@@ -190,6 +190,8 @@ fun ConnectionScreen(registry: AccountRegistry, incomingLink: String?, onLinkHan
                             registry.setLabel(store.accountId, r.user.email)
                             // New client: the certificate must be presented from the first byte.
                             store.startSession(ApiClient(store.load()!!, store).login(password))
+                            store.audit(if (r.user.role == "admin") "admin_created_with_setup_code" else "account_registered_on_this_phone", r.user.email)
+                            store.audit("login", "this phone")
                             "Phone registered and signed in as ${r.user.email} (${r.user.role})."
                         }
                     },
@@ -202,6 +204,7 @@ fun ConnectionScreen(registry: AccountRegistry, incomingLink: String?, onLinkHan
                         task("Sign in") {
                             val r = ApiClient(acct, store).login(password)
                             store.startSession(r)
+                            store.audit("login", "this phone")
                             "Signed in as ${r.user.email} (${r.user.role})."
                         }
                     },
@@ -229,10 +232,27 @@ fun ConnectionScreen(registry: AccountRegistry, incomingLink: String?, onLinkHan
                         onSignOut = {
                             task("Sign out") {
                                 Session.token?.let { runCatching { ApiClient(acct, store).logout(it) } }
+                                store.audit("logout", "this phone")
                                 store.endSession()
                                 "Signed out."
                             }
                         },
+                    )
+                    TasksSection(
+                        store = store,
+                        serverUrl = acct.serverUrl,
+                        api = { ApiClient(store.load() ?: acct, store) },
+                        token = Session.token ?: "",
+                        busy = busy,
+                        run = { label, block -> task(label, block) },
+                    )
+                    AuditSection(
+                        store = store,
+                        api = { ApiClient(store.load() ?: acct, store) },
+                        token = Session.token ?: "",
+                        isAdmin = (Session.user?.role ?: acct.role) == "admin",
+                        busy = busy,
+                        run = { label, block -> task(label, block) },
                     )
                     OrgSection(
                         store = store,
@@ -380,7 +400,6 @@ private fun HomeCard(email: String, role: String, busy: Boolean, onCheck: () -> 
         Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text("Signed in", style = MaterialTheme.typography.titleMedium)
             Text("$email · $role")
-            Text("Tasks arrive in milestone 4.", style = MaterialTheme.typography.bodySmall)
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Button(enabled = !busy, onClick = onCheck) { Text("Check session") }
                 OutlinedButton(enabled = !busy, onClick = onSignOut) { Text("Sign out") }

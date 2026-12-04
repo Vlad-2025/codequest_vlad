@@ -163,7 +163,7 @@ class Vault private constructor(accountId: String) {
 
     // ------------------------------------------------------------------ schema
 
-    private object Schema : SupportSQLiteOpenHelper.Callback(2) {
+    private object Schema : SupportSQLiteOpenHelper.Callback(4) {
         override fun onCreate(db: SupportSQLiteDatabase) {
             db.execSQL(
                 """
@@ -191,6 +191,8 @@ class Vault private constructor(accountId: String) {
                 """.trimIndent(),
             )
             createTrust(db)
+            createTaskTables(db)
+            createAudit(db)
         }
 
         override fun onUpgrade(db: SupportSQLiteDatabase, oldVersion: Int, newVersion: Int) {
@@ -198,6 +200,38 @@ class Vault private constructor(accountId: String) {
                 db.execSQL("ALTER TABLE account ADD COLUMN invite_token TEXT")
                 createTrust(db)
             }
+            if (oldVersion < 3) createTaskTables(db)
+            if (oldVersion < 4) createAudit(db)
+        }
+
+        /** This account's own hash-chained audit log (same rules as the server's). */
+        private fun createAudit(db: SupportSQLiteDatabase) {
+            db.execSQL(
+                """
+                CREATE TABLE audit (
+                    seq            INTEGER PRIMARY KEY,
+                    at_millis      INTEGER NOT NULL,
+                    actor          TEXT    NOT NULL,
+                    action         TEXT    NOT NULL,
+                    target         TEXT    NOT NULL,
+                    statement_hash TEXT    NOT NULL,
+                    prev_hash      TEXT    NOT NULL,
+                    entry_hash     TEXT    NOT NULL
+                )
+                """.trimIndent(),
+            )
+        }
+
+        /**
+         * enc_keys:  this account's X25519 + ML-KEM-768 private keys (never leave this database).
+         * task_keys: unwrapped task keys, kept here instead of the post-quantum unwrap each time; the
+         *            database itself is locked by the unlocked-device-only Keystore key. Deleted with the task.
+         * meta:      small counters, e.g. the signed-statement sequence number.
+         */
+        private fun createTaskTables(db: SupportSQLiteDatabase) {
+            db.execSQL("CREATE TABLE enc_keys (id INTEGER PRIMARY KEY CHECK (id = 1), x25519_private BLOB NOT NULL, mlkem_private BLOB NOT NULL)")
+            db.execSQL("CREATE TABLE task_keys (task_id TEXT PRIMARY KEY, task_key BLOB NOT NULL)")
+            db.execSQL("CREATE TABLE meta (name TEXT PRIMARY KEY, value INTEGER NOT NULL)")
         }
 
         /** Things this phone decided to trust, e.g. the admin's signing key the first time it saw it. */

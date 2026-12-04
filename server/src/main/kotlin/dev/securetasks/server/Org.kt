@@ -75,7 +75,7 @@ class Org(
                     rs.next()
                     InviteDto(id.toString(), email, me.email, req.relationship, "pending", rs.getTimestamp(1).time)
                 }
-            }
+            }.also { AuditLog.append(c, myId, "invite_sent_${req.relationship}", email) }
         }
 
         val link = EnrollmentLink(serverUrl, caSpkiSha256, token).toUri()
@@ -127,6 +127,7 @@ class Org(
                 acceptInTx(c, id, myId, row.inviter, row.relationship)
             } else {
                 c.prepareStatement("UPDATE invites SET status = 'declined' WHERE id = ?").use { it.setObject(1, id); it.executeUpdate() }
+                AuditLog.append(c, myId, "invite_declined", id.toString())
             }
         }
         return OkResponse()
@@ -225,6 +226,7 @@ class Org(
                 insertRelation(c, myId, inviter, "equal")
             }
             c.prepareStatement("UPDATE invites SET status = 'accepted' WHERE id = ?").use { it.setObject(1, inviteId); it.executeUpdate() }
+            AuditLog.append(c, myId, "invite_accepted_$relationship", inviteId.toString())
         }
 
         /** Registration through an invite link: accept the invite that link belongs to (same email only). */

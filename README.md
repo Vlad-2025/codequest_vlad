@@ -29,7 +29,7 @@ Self-hosted, end-to-end-secured task manager: one server per company, Android cl
   - Opening an enrollment or invite link ADDS an account; it never replaces one.
   - "Remove this account from the phone" destroys that account's keys and database.
 
-- **Milestone 3b (this step):** signed memberships.
+- **Milestone 3b (done):** signed memberships.
   - Registering through an invite link accepts that invite automatically.
   - Every account gets a personal **signing key** (StrongBox if available; fingerprint for every use).
   - Newcomers are **pending** until the person who invited them (or the admin) approves them:
@@ -41,6 +41,40 @@ Self-hosted, end-to-end-secured task manager: one server per company, Android cl
     then Refresh: the server now says "certified", every phone still shows ⚠ (no valid signature).
   - Moving the admin account to another phone/slot creates a new admin key: phones that saw the old one
     show "admin key CHANGED" (production path: an admin key rotation ceremony).
+
+- **Milestone 4a (done):** end-to-end encrypted tasks.
+  - Create / edit / change status / delete your own tasks. Title, description and deadline are
+    encrypted ON THE PHONE (AES-256-GCM, one random key per task).
+  - The task key is wrapped with your **hybrid post-quantum key** (X25519 + ML-KEM-768); that key
+    pair lives only in your account's encrypted database.
+  - Every change is a statement signed with your fingerprint that names the previous change (hash
+    chain), carries a counter (no replays) and the hash of the ciphertext. The server checks all of it.
+  - The phone re-checks the latest signature and decrypts. Anything off shows ⚠ instead.
+  - Delete = crypto-shredding: ciphertext and every wrapped key destroyed on the server, key destroyed on the phone.
+  - Demo: the server only has ciphertext:
+    `docker compose exec db psql -U securetasks -c "select id, status, version, encode(substr(ciphertext,1,24),'hex') from tasks"`
+  - Demo attack: flip one byte of a task's ciphertext, then Refresh on the phone -> ⚠ tampered:
+    `docker compose exec db psql -U securetasks -c "update tasks set ciphertext = overlay(ciphertext placing '\\x00'::bytea from 20 for 1) where not deleted"`
+
+- **Milestone 4b (this step):** audit logs, on the server AND on each phone.
+  - Server: every important action (accounts, logins, invites, approvals, every task change) is an
+    entry in an append-only table (the database refuses UPDATE/DELETE). Each entry's hash includes the
+    previous one; every 10 entries the server signs the latest hash with its own audit key.
+  - Phone: each account keeps its own hash-chained log of what it did (in its encrypted database).
+  - **Audit log -> Check**: verifies the phone's chain, the server's signed checkpoints, and that the
+    signed actions match on both sides. Admin: **Verify whole server log** checks every link.
+  - Demo attack: `infra/scripts/db.sh "update audit_log set action='nothing' where seq=3"` -> refused
+    (append-only). Then as the database owner, bypass it:
+    `infra/scripts/db.sh "alter table audit_log disable trigger audit_log_no_change; update audit_log set action='nothing' where seq=3; alter table audit_log enable trigger audit_log_no_change"`
+    -> admin taps **Verify whole server log**: "Server chain BROKEN: entry 3 was altered".
+
+## Looking at the server database
+`infra/scripts/db.sh` opens psql (`\dt` lists tables, `\d tasks` shows one, `\q` quits), or run one query:
+```bash
+infra/scripts/db.sh "select email, role, membership from users"
+infra/scripts/db.sh "select id, status, version, encode(substr(ciphertext,1,24),'hex') as ciphertext from tasks"
+infra/scripts/db.sh "select seq, actor, action, target, left(entry_hash,12) from audit_log order by seq"
+```
 
 ## Layout
 ```

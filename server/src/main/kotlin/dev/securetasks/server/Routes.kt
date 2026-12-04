@@ -10,6 +10,7 @@ import dev.securetasks.shared.LoginRequest
 import dev.securetasks.shared.OkResponse
 import dev.securetasks.shared.Protocol
 import dev.securetasks.shared.RegisterIdentityRequest
+import dev.securetasks.shared.TaskActionRequest
 import dev.securetasks.shared.UserDto
 import dev.securetasks.shared.WhoAmIResponse
 import io.ktor.http.HttpHeaders
@@ -65,7 +66,7 @@ private fun ApplicationCall.bearerToken(): String? =
         ?.takeIf { it.startsWith("Bearer ") }
         ?.removePrefix("Bearer ")?.trim()?.takeIf { it.isNotEmpty() }
 
-fun Application.module(ds: DataSource, accounts: Accounts, org: Org, memberships: Memberships) {
+fun Application.module(ds: DataSource, accounts: Accounts, org: Org, memberships: Memberships, tasks: Tasks) {
 
     /** The signed-in user: valid session token AND the certificate it was issued to. */
     suspend fun ApplicationCall.user(): UserDto {
@@ -195,6 +196,31 @@ fun Application.module(ds: DataSource, accounts: Accounts, org: Org, memberships
                 val me = call.user()
                 val req = call.receive<CertifyRequest>()
                 call.respond(withContext(Dispatchers.IO) { memberships.certify(me, req) })
+            }
+
+            // ---- audit log (milestone 4b)
+
+            get("/audit/mine") {
+                val me = call.user()
+                call.respond(withContext(Dispatchers.IO) { AuditLog.mine(ds, me) })
+            }
+
+            get("/audit/chain") {
+                val me = call.user()
+                call.respond(withContext(Dispatchers.IO) { AuditLog.chain(ds, me) })
+            }
+
+            // ---- end-to-end encrypted tasks (milestone 4a)
+
+            get("/tasks") {
+                val me = call.user()
+                call.respond(withContext(Dispatchers.IO) { tasks.list(me) })
+            }
+
+            post("/tasks/actions") {
+                val me = call.user()
+                val req = call.receive<TaskActionRequest>()
+                call.respond(withContext(Dispatchers.IO) { tasks.apply(me, req) })
             }
 
             post("/auth/logout") {
