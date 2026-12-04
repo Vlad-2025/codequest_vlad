@@ -10,6 +10,8 @@ import dev.securetasks.shared.EnrollFinishResponse
 import dev.securetasks.shared.EnrollStartRequest
 import dev.securetasks.shared.EnrollStartResponse
 import dev.securetasks.shared.ErrorResponse
+import dev.securetasks.shared.GroupChangeRequest
+import dev.securetasks.shared.GroupsResponse
 import dev.securetasks.shared.HealthResponse
 import dev.securetasks.shared.InviteDto
 import dev.securetasks.shared.InvitesResponse
@@ -128,6 +130,11 @@ class ApiClient(account: AccountStore.Account, store: AccountStore) {
     suspend fun approve(token: String, req: CertifyRequest): OkResponse = post("/approvals", req, token)
 
     suspend fun tasks(token: String): TasksResponse = get("/tasks", token)
+
+    suspend fun groups(token: String): GroupsResponse = get("/groups", token)
+
+    suspend fun groupChange(token: String, statement: String, signature: String): OkResponse =
+        post("/groups/changes", GroupChangeRequest(statement, signature), token)
 
     suspend fun auditMine(token: String): AuditResponse = get("/audit/mine", token)
 

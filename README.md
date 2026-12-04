@@ -68,7 +68,7 @@ Self-hosted, end-to-end-secured task manager: one server per company, Android cl
     `infra/scripts/db.sh "alter table audit_log disable trigger audit_log_no_change; update audit_log set action='nothing' where seq=3; alter table audit_log enable trigger audit_log_no_change"`
     -> admin taps **Verify whole server log**: "Server chain BROKEN: entry 3 was altered".
 
-- **Milestone 5 (this step):** assignment and delegation.
+- **Milestone 5 (done):** assignment and delegation.
   - Each person publishes their encryption key **signed with their fingerprint** ("Your membership"
     card), so the server can't swap in its own key to read tasks given to them.
   - **Delegate** gives a task to someone: the task key is wrapped for their key only, the hand-off is
@@ -82,6 +82,22 @@ Self-hosted, end-to-end-secured task manager: one server per company, Android cl
     have the level-3 person try in the app (no Delegate button), then show the server log line
     `docker compose logs api | grep -i "level 3 of 3"` after a crafted request, or simply point at the
     `CHECK (depth BETWEEN 1 AND 3)` in the database: `infra/scripts/db.sh "\\d task_edges"`.
+
+- **Milestone 6 (done):** groups.
+  - **Groups** card: create a group (you become its **leader**). The leader adds people, makes them
+    **sub-leader** or **member**, and removes them; each change is signed with the leader's fingerprint.
+    Every phone checks each member record ("🔒 ✓ signed by leader") before trusting it.
+  - **Delegate → Group …** gives a task to a whole group: one hand-off (one level of the 3), the task key
+    wrapped for each member who doesn't have it yet. Shown as `ceo → [Design]`.
+  - People added later don't get the group's earlier tasks (only what's given to the group afterwards).
+  - Removing someone deletes, on the server, their keys for tasks they had through that group.
+  - Encryption: per-member key wrapping (hybrid X25519 + ML-KEM-768). Production path: MLS (RFC 9420)
+    group keys with automatic rotation on every membership change.
+
+- **Milestone 7 (this step):** graph view. **Graph** on a task draws its delegation tree (Compose
+  Canvas): nodes = people (group hand-offs expanded into members), arrows = hand-offs with 🔒 when the
+  signature verifies on this phone (⚠ in red when not), colour = task status, purple = creator,
+  yellow ring = whoever made the last change, plus "N of 3 levels used".
 
 ## Looking at the server database
 `infra/scripts/db.sh` opens psql (`\dt` lists tables, `\d tasks` shows one, `\q` quits), or run one query:

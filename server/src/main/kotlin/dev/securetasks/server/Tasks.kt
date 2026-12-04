@@ -1,6 +1,7 @@
 package dev.securetasks.server
 
 import dev.securetasks.shared.EdgeDto
+import dev.securetasks.shared.Groups
 import dev.securetasks.shared.Membership
 import dev.securetasks.shared.OkResponse
 import dev.securetasks.shared.Policy
@@ -78,11 +79,13 @@ class Tasks(private val ds: DataSource, private val serverUrl: String) {
     }
 
     private fun edges(c: Connection, taskId: UUID): List<EdgeDto> =
-        c.prepareStatement("SELECT from_user, to_user, depth, statement, signature FROM task_edges WHERE task_id = ? ORDER BY depth, created_at").use { ps ->
+        c.prepareStatement(
+            "SELECT from_user, coalesce(to_user::text, 'group:' || to_group::text), depth, statement, signature FROM task_edges WHERE task_id = ? ORDER BY depth, id",
+        ).use { ps ->
             ps.setObject(1, taskId)
             ps.executeQuery().use { rs ->
                 val out = ArrayList<EdgeDto>()
-                while (rs.next()) out += EdgeDto(rs.getObject(1, UUID::class.java).toString(), rs.getObject(2, UUID::class.java).toString(),
+                while (rs.next()) out += EdgeDto(rs.getObject(1, UUID::class.java).toString(), rs.getString(2),
                     rs.getInt(3), rs.getString(4), b64.encodeToString(rs.getBytes(5)))
                 out
             }
@@ -167,8 +170,14 @@ class Tasks(private val ds: DataSource, private val serverUrl: String) {
                         }
                     }
                     TaskActions.DELEGATE -> {
-                        val to = runCatching { UUID.fromString(st.target) }.getOrNull() ?: reject("no recipient")
                         val newDepth = myDepth + 1
+                        if (st.target.startsWith(Groups.TARGET_PREFIX)) {
+                            delegateToGroup(c, st, req, taskId, myId, cur.creator, cur.ciphertext, newDepth, ::reject)
+                            bump(c, taskId, st.status, st.version, hash)
+                            insertActionAndAudit(c, taskId, myId, st, req, hash, me)
+                            return@tx
+                        }
+                        val to = runCatching { UUID.fromString(st.target) }.getOrNull() ?: reject("no recipient")
                         if (st.depth != newDepth) reject("the level must be $newDepth")
                         if (newDepth > Policy.MAX_DELEGATION_DEPTH) {
                             throw ApiException.forbidden("too_deep", "This task is already at level $myDepth of ${Policy.MAX_DELEGATION_DEPTH}: it can't be delegated further.")
@@ -190,6 +199,7 @@ class Tasks(private val ds: DataSource, private val serverUrl: String) {
                         if (TaskActions.keysDigest(keys) != st.keysSha256) reject("the key doesn't match the signature")
 
                         insertKey(c, taskId, to, keys.getValue(to.toString()))
+                        insertRecipient(c, taskId, to, newDepth, null)
                         c.prepareStatement("INSERT INTO task_edges (task_id, from_user, to_user, depth, statement, signature) VALUES (?, ?, ?, ?, ?, ?)").use { ps ->
                             ps.setObject(1, taskId); ps.setObject(2, myId); ps.setObject(3, to); ps.setInt(4, newDepth)
                             ps.setString(5, req.statement); ps.setBytes(6, b64d.decode(req.signature))
@@ -200,15 +210,66 @@ class Tasks(private val ds: DataSource, private val serverUrl: String) {
                 }
             }
 
-            c.prepareStatement("INSERT INTO task_actions (task_id, actor_id, action, statement, signature, hash) VALUES (?, ?, ?, ?, ?, ?)").use { ps ->
-                ps.setObject(1, taskId); ps.setObject(2, myId); ps.setString(3, st.action); ps.setString(4, req.statement)
-                ps.setBytes(5, b64d.decode(req.signature)); ps.setString(6, hash)
-                ps.executeUpdate()
-            }
-            AuditLog.append(c, myId, "task_${st.action}", if (st.action == TaskActions.DELEGATE) "${st.taskId}>${st.target}" else st.taskId, hash)
-            log.info("Task {} {} v{} by {}", st.taskId.take(8), st.action, st.version, me.email)
+            insertActionAndAudit(c, taskId, myId, st, req, hash, me)
         }
         return OkResponse()
+    }
+
+    private fun insertActionAndAudit(c: Connection, taskId: UUID, myId: UUID, st: TaskActions.Statement, req: TaskActionRequest, hash: String, me: UserDto) {
+        c.prepareStatement("INSERT INTO task_actions (task_id, actor_id, action, statement, signature, hash) VALUES (?, ?, ?, ?, ?, ?)").use { ps ->
+            ps.setObject(1, taskId); ps.setObject(2, myId); ps.setString(3, st.action); ps.setString(4, req.statement)
+            ps.setBytes(5, b64d.decode(req.signature)); ps.setString(6, hash)
+            ps.executeUpdate()
+        }
+        AuditLog.append(c, myId, "task_${st.action}", if (st.action == TaskActions.DELEGATE) "${st.taskId}>${st.target}" else st.taskId, hash)
+        log.info("Task {} {} v{} by {}", st.taskId.take(8), st.action, st.version, me.email)
+    }
+
+    /**
+     * Gives the task to a whole group: one hand-off record, the key wrapped for every member who
+     * doesn't have the task yet. Allowed for members of the group, or if its leader is someone you
+     * manage or your equal.
+     */
+    private fun delegateToGroup(
+        c: Connection, st: TaskActions.Statement, req: TaskActionRequest, taskId: UUID, myId: UUID,
+        creator: UUID, ciphertext: ByteArray, newDepth: Int, reject: (String) -> Nothing,
+    ) {
+        val groupId = runCatching { UUID.fromString(st.target.removePrefix(Groups.TARGET_PREFIX)) }.getOrNull() ?: reject("bad group")
+        val leader = GroupService.leaderOf(c, groupId) ?: reject("unknown group")
+        if (st.depth != newDepth) reject("the level must be $newDepth")
+        if (newDepth > Policy.MAX_DELEGATION_DEPTH) {
+            throw ApiException.forbidden("too_deep", "This task is already at level ${newDepth - 1} of ${Policy.MAX_DELEGATION_DEPTH}: it can't be delegated further.")
+        }
+        val members = GroupService.members(c, groupId)
+        if (myId !in members && !(leader == myId || Org.manages(c, myId, leader) || isEqual(c, myId, leader))) {
+            throw ApiException.forbidden("not_downward", "You can give tasks to your own groups, or to groups led by someone you manage or your equal.")
+        }
+        val alreadyHave = c.prepareStatement("SELECT user_id FROM task_recipients WHERE task_id = ?").use { ps ->
+            ps.setObject(1, taskId); ps.executeQuery().use { rs -> buildSet { while (rs.next()) add(rs.getObject(1, UUID::class.java)) } }
+        } + creator
+        val newRecipients = members - alreadyHave
+        if (newRecipients.isEmpty()) throw ApiException.forbidden("already_received", "Everyone in that group already has this task.")
+        if (req.ciphertext != null) reject("a delegation doesn't carry content")
+        if (TaskActions.sha256Hex(ciphertext) != st.contentSha256) reject("it refers to different content")
+        val keys = req.wrappedKeys ?: reject("no keys")
+        if (keys.keys != newRecipients.map { it.toString() }.toSet()) reject("the keys must be for exactly the members who don't have the task yet (refresh: the group may have changed)")
+        if (TaskActions.keysDigest(keys) != st.keysSha256) reject("the keys don't match the signature")
+
+        newRecipients.forEach { u ->
+            insertKey(c, taskId, u, keys.getValue(u.toString()))
+            insertRecipient(c, taskId, u, newDepth, groupId)
+        }
+        c.prepareStatement("INSERT INTO task_edges (task_id, from_user, to_group, depth, statement, signature) VALUES (?, ?, ?, ?, ?, ?)").use { ps ->
+            ps.setObject(1, taskId); ps.setObject(2, myId); ps.setObject(3, groupId); ps.setInt(4, newDepth)
+            ps.setString(5, req.statement); ps.setBytes(6, b64d.decode(req.signature))
+            ps.executeUpdate()
+        }
+    }
+
+    private fun insertRecipient(c: Connection, taskId: UUID, user: UUID, depth: Int, viaGroup: UUID?) {
+        c.prepareStatement("INSERT INTO task_recipients (task_id, user_id, depth, via_group) VALUES (?, ?, ?, ?)").use { ps ->
+            ps.setObject(1, taskId); ps.setObject(2, user); ps.setInt(3, depth); ps.setObject(4, viaGroup); ps.executeUpdate()
+        }
     }
 
     // ------------------------------------------------------------------ helpers
@@ -221,7 +282,7 @@ class Tasks(private val ds: DataSource, private val serverUrl: String) {
 
     /** The level at which [user] received the task, or null if they never did. */
     private fun depthOf(c: Connection, taskId: UUID, user: UUID): Int? =
-        c.prepareStatement("SELECT depth FROM task_edges WHERE task_id = ? AND to_user = ?").use { ps ->
+        c.prepareStatement("SELECT depth FROM task_recipients WHERE task_id = ? AND user_id = ?").use { ps ->
             ps.setObject(1, taskId); ps.setObject(2, user)
             ps.executeQuery().use { rs -> if (rs.next()) rs.getInt(1) else null }
         }
@@ -243,7 +304,9 @@ class Tasks(private val ds: DataSource, private val serverUrl: String) {
         }
     }
 
-    private fun checkAndBumpSeq(c: Connection, userId: UUID, seq: Long) {
+    companion object {
+    /** Per-person counter shared by task and group statements: an old statement can't be replayed. */
+    fun checkAndBumpSeq(c: Connection, userId: UUID, seq: Long) {
         val last = c.prepareStatement("SELECT last_seq FROM action_seq WHERE user_id = ? FOR UPDATE").use { ps ->
             ps.setObject(1, userId); ps.executeQuery().use { rs -> if (rs.next()) rs.getLong(1) else null }
         }
@@ -253,5 +316,6 @@ class Tasks(private val ds: DataSource, private val serverUrl: String) {
         c.prepareStatement(
             "INSERT INTO action_seq (user_id, last_seq) VALUES (?, ?) ON CONFLICT (user_id) DO UPDATE SET last_seq = EXCLUDED.last_seq",
         ).use { ps -> ps.setObject(1, userId); ps.setLong(2, seq); ps.executeUpdate() }
+    }
     }
 }

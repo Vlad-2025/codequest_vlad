@@ -246,6 +246,14 @@ fun ConnectionScreen(registry: AccountRegistry, incomingLink: String?, onLinkHan
                         busy = busy,
                         run = { label, block -> task(label, block) },
                     )
+                    GroupsSection(
+                        store = store,
+                        serverUrl = acct.serverUrl,
+                        api = { ApiClient(store.load() ?: acct, store) },
+                        token = Session.token ?: "",
+                        busy = busy,
+                        run = { label, block -> task(label, block) },
+                    )
                     AuditSection(
                         store = store,
                         api = { ApiClient(store.load() ?: acct, store) },

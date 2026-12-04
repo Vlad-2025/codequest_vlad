@@ -27,6 +27,8 @@ import dev.securetasks.app.account.AccountStore
 import dev.securetasks.app.account.Session
 import dev.securetasks.app.net.ApiClient
 import dev.securetasks.shared.EncryptionKeys
+import dev.securetasks.shared.GroupDto
+import dev.securetasks.shared.Groups
 import dev.securetasks.shared.Membership
 import dev.securetasks.shared.PersonDto
 import dev.securetasks.shared.Policy
@@ -75,6 +77,7 @@ fun TasksSection(
     var tasks by remember { mutableStateOf<List<ShownTask>>(emptyList()) }
     var people by remember { mutableStateOf<Map<String, PersonDto>>(emptyMap()) }
     var verified by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var groups by remember { mutableStateOf<Map<String, GroupDto>>(emptyMap()) }
     val myId = Session.user?.id
 
     fun reload(label: String = "Refresh tasks", action: suspend (ApiClient) -> String? = { null }) = run(label) {
@@ -85,7 +88,9 @@ fun TasksSection(
         val mine = store.encryptionKeys()
         verified = byId.keys.filter { Membership.check(it, byId, serverUrl, trusted) is Membership.Verdict.Verified }.toSet()
         people = byId
-        tasks = client.tasks(token).tasks.map { verifyAndDecrypt(it, byId, verified, serverUrl, store, mine, myId, json) }
+        val gs = client.groups(token).groups.associateBy { it.id }
+        groups = gs
+        tasks = client.tasks(token).tasks.map { verifyAndDecrypt(it, byId, gs, verified, serverUrl, store, mine, myId, json) }
         message ?: "Tasks up to date: ${tasks.count { !it.dto.deleted }}."
     }
 
@@ -132,7 +137,11 @@ fun TasksSection(
 
     fun taskKey(d: TaskDto): ByteArray = store.cachedTaskKey(d.id) ?: error("Task key missing on this phone")
 
-    fun name(id: String) = if (id == myId) "you" else people[id]?.email?.substringBefore('@') ?: "?"
+    fun name(id: String) = when {
+        id == myId -> "you"
+        id.startsWith(Groups.TARGET_PREFIX) -> "[" + (groups[id.removePrefix(Groups.TARGET_PREFIX)]?.name ?: "group") + "]"
+        else -> people[id]?.email?.substringBefore('@') ?: "?"
+    }
 
     // ---------------------------------------------------------------- new task
     var title by remember { mutableStateOf("") }
@@ -176,6 +185,7 @@ fun TasksSection(
     // ---------------------------------------------------------------- list
     var editingId by remember { mutableStateOf<String?>(null) }
     var delegatingId by remember { mutableStateOf<String?>(null) }
+    var graphId by remember { mutableStateOf<String?>(null) }
     var editTitle by remember { mutableStateOf("") }
     var editDescription by remember { mutableStateOf("") }
     var editDeadline by remember { mutableStateOf("") }
@@ -199,10 +209,20 @@ fun TasksSection(
 
                 // Allocation chain above the card: "ceo → ana → you", plus "+N" for other branches.
                 val isCreator = d.creatorId == myId
-                val myDepth = if (isCreator) 0 else d.edges.firstOrNull { it.toId == myId }?.depth
+                val myDepth = if (isCreator) 0 else d.edges.firstOrNull { e ->
+                    e.toId == myId || (e.toId.startsWith(Groups.TARGET_PREFIX) &&
+                        groups[e.toId.removePrefix(Groups.TARGET_PREFIX)]?.members?.any { it.userId == myId } == true)
+                }?.depth
                 val chain = chainText(d, myId) { name(it) }
                 val maxDepth = d.edges.maxOfOrNull { it.depth } ?: 0
-                Text("$chain · ${maxDepth} of ${Policy.MAX_DELEGATION_DEPTH} levels used", color = Muted, style = MaterialTheme.typography.bodySmall)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("$chain · ${maxDepth} of ${Policy.MAX_DELEGATION_DEPTH} levels used", color = Muted,
+                        style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
+                    OutlinedButton(onClick = { graphId = if (graphId == d.id) null else d.id }) {
+                        Text(if (graphId == d.id) "Hide graph" else "Graph")
+                    }
+                }
+                if (graphId == d.id) TaskGraph(d, people, groups) { name(it) }
 
                 val p = t.payload
                 Text(p?.title ?: "🔒 (can't decrypt)", style = MaterialTheme.typography.titleSmall)
@@ -241,7 +261,7 @@ fun TasksSection(
 
                     delegatingId == d.id && usable -> {
                         // Only valid recipients are offered (the server and the signatures enforce the same rules).
-                        val already = d.edges.map { it.toId }.toSet() + d.creatorId
+                        val already = holdersOf(d, groups)
                         val candidates = people.values.filter { person ->
                             person.id != myId && person.id !in already &&
                                 (person.relation == "you_manage" || person.relation == "equal") &&
@@ -269,6 +289,38 @@ fun TasksSection(
                                 }
                             }, modifier = Modifier.fillMaxWidth()) {
                                 Text("${r.email} · ${if (r.relation == "equal") "your equal" else "reports to you"}")
+                            }
+                        }
+                        // Groups: my own groups, or groups led by someone I may delegate to.
+                        val holders = holdersOf(d, groups)
+                        val groupCandidates = groups.values.filter { g ->
+                            val members = g.members.map { it.userId }
+                            "${Groups.TARGET_PREFIX}${g.id}" !in d.edges.map { it.toId } &&
+                                (myId in members || g.leaderId == myId ||
+                                    people[g.leaderId]?.relation.let { it == "you_manage" || it == "equal" })
+                        }
+                        groupCandidates.forEach { g ->
+                            val newOnes = g.members.map { it.userId }.filter { it !in holders }
+                            val recipients = newOnes.mapNotNull { people[it] }
+                            val ready = newOnes.isNotEmpty() && recipients.size == newOnes.size &&
+                                recipients.all { it.id in verified && EncryptionKeys.isAuthentic(it, serverUrl) } &&
+                                g.members.all { Groups.checkMember(g, it, people, serverUrl) == null }
+                            OutlinedButton(enabled = !busy && ready, onClick = {
+                                reload("Delegate to group") { client ->
+                                    val key = taskKey(d)
+                                    val wrapped = recipients.associate { r ->
+                                        r.id to Base64.getEncoder().encodeToString(
+                                            TaskCrypto.wrap(key, Base64.getDecoder().decode(r.encryptionKey!!), TaskActions.keyAad(d.id, r.id)),
+                                        )
+                                    }
+                                    send(client, TaskActions.DELEGATE, d, d.id, d.status, TaskActions.contentDigest(d.ciphertext),
+                                        wrappedKeys = wrapped, target = Groups.TARGET_PREFIX + g.id, depth = myDepth!! + 1,
+                                        prompt = "Give \"${p!!.title}\" to group ${g.name}")
+                                    delegatingId = null
+                                    "Gave \"${p!!.title}\" to ${g.name}: key wrapped for each of its ${wrapped.size} new member(s)."
+                                }
+                            }, modifier = Modifier.fillMaxWidth()) {
+                                Text("Group ${g.name} · " + if (ready) "${newOnes.size} new member(s)" else "not possible (nobody new, or a member isn't ready)")
                             }
                         }
                         OutlinedButton(onClick = { delegatingId = null }) { Text("Cancel") }
@@ -314,6 +366,17 @@ fun TasksSection(
     }
 }
 
+/** Everyone who has the task: creator, direct recipients, and members of groups it was given to. */
+private fun holdersOf(d: TaskDto, groups: Map<String, GroupDto>): Set<String> {
+    val out = mutableSetOf(d.creatorId)
+    d.edges.forEach { e ->
+        if (e.toId.startsWith(Groups.TARGET_PREFIX)) {
+            groups[e.toId.removePrefix(Groups.TARGET_PREFIX)]?.members?.forEach { out += it.userId }
+        } else out += e.toId
+    }
+    return out
+}
+
 private fun label(status: String) = when (status) {
     TaskStatus.OPEN -> "open"
     TaskStatus.IN_PROGRESS -> "in progress"
@@ -349,6 +412,7 @@ private fun chainText(d: TaskDto, myId: String?, name: (String) -> String): Stri
 private fun verifyAndDecrypt(
     d: TaskDto,
     people: Map<String, PersonDto>,
+    groups: Map<String, GroupDto>,
     verified: Set<String>,
     serverUrl: String,
     store: AccountStore,
@@ -383,7 +447,13 @@ private fun verifyAndDecrypt(
             if (!Membership.verify(giver, e.statement, e.signature)) return@run "a delegation signature is INVALID"
             if (e.depth > Policy.MAX_DELEGATION_DEPTH) return@run "delegated deeper than ${Policy.MAX_DELEGATION_DEPTH} levels"
             if (e.fromId !in seen) return@run "delegated by someone who never had the task"
-            if (!seen.add(e.toId)) return@run "someone received the task twice"
+            if (e.toId.startsWith(Groups.TARGET_PREFIX)) {
+                val g = groups[e.toId.removePrefix(Groups.TARGET_PREFIX)] ?: return@run "given to an unknown group"
+                if (g.members.any { Groups.checkMember(g, it, people, serverUrl) != null }) return@run "group ${g.name} has an unproven member record"
+                seen += g.members.map { it.userId }
+            } else if (!seen.add(e.toId)) {
+                return@run "someone received the task twice"
+            }
         }
         null
     }

@@ -4,6 +4,7 @@ import dev.securetasks.shared.CertifyRequest
 import dev.securetasks.shared.CreateInviteRequest
 import dev.securetasks.shared.EnrollFinishRequest
 import dev.securetasks.shared.EnrollStartRequest
+import dev.securetasks.shared.GroupChangeRequest
 import dev.securetasks.shared.ErrorResponse
 import dev.securetasks.shared.HealthResponse
 import dev.securetasks.shared.LoginRequest
@@ -67,7 +68,7 @@ private fun ApplicationCall.bearerToken(): String? =
         ?.takeIf { it.startsWith("Bearer ") }
         ?.removePrefix("Bearer ")?.trim()?.takeIf { it.isNotEmpty() }
 
-fun Application.module(ds: DataSource, accounts: Accounts, org: Org, memberships: Memberships, tasks: Tasks) {
+fun Application.module(ds: DataSource, accounts: Accounts, org: Org, memberships: Memberships, tasks: Tasks, groups: GroupService) {
 
     /** The signed-in user: valid session token AND the certificate it was issued to. */
     suspend fun ApplicationCall.user(): UserDto {
@@ -215,6 +216,19 @@ fun Application.module(ds: DataSource, accounts: Accounts, org: Org, memberships
             get("/audit/chain") {
                 val me = call.user()
                 call.respond(withContext(Dispatchers.IO) { AuditLog.chain(ds, me) })
+            }
+
+            // ---- groups (milestone 6)
+
+            get("/groups") {
+                call.user()
+                call.respond(withContext(Dispatchers.IO) { groups.list() })
+            }
+
+            post("/groups/changes") {
+                val me = call.user()
+                val req = call.receive<GroupChangeRequest>()
+                call.respond(withContext(Dispatchers.IO) { groups.change(me, req) })
             }
 
             // ---- end-to-end encrypted tasks (milestone 4a)
