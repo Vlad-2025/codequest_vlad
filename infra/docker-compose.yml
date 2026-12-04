@@ -1,0 +1,75 @@
+# SecureTasks: one company = one server. Run from infra/:  docker compose up -d --build
+# Only Caddy (8443) and the Mailpit web UI (8025) are published, and only on 127.0.0.1.
+name: securetasks
+
+services:
+  db:
+    image: postgres:18.7
+    environment:
+      POSTGRES_DB: securetasks
+      POSTGRES_USER: securetasks
+      POSTGRES_PASSWORD_FILE: /run/secrets/db_password
+    secrets: [db_password]
+    volumes:
+      - db-data:/var/lib/postgresql   # PostgreSQL 18+ images keep data under this folder
+    networks: [backend]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U securetasks -d securetasks"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    restart: unless-stopped
+
+  api:
+    build: ../server
+    image: securetasks-api:dev
+    environment:
+      DB_URL: jdbc:postgresql://db:5432/securetasks
+      DB_USER: securetasks
+      DB_PASSWORD_FILE: /run/secrets/db_password
+      DATA_DIR: /data
+      PORT: "8080"
+    secrets: [db_password]
+    volumes:
+      - api-data:/data                # holds the one-time setup code until it is used
+    networks: [backend, edge]
+    depends_on:
+      db:
+        condition: service_healthy
+    restart: unless-stopped
+
+  caddy:
+    image: caddy:2.11.7
+    ports:
+      - "127.0.0.1:8443:8443"         # adb reverse forwards the phone's localhost:8443 here
+    volumes:
+      - ./caddy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - ./secrets/tls/server-chain.crt:/certs/server-chain.crt:ro
+      - ./secrets/tls/server.key:/certs/server.key:ro
+      - ./secrets/tls/ca.crt:/certs/ca.crt:ro
+      - caddy-data:/data
+    networks: [edge]
+    depends_on: [api]
+    restart: unless-stopped
+
+  mailpit:
+    image: axllent/mailpit:v1.34.0
+    ports:
+      - "127.0.0.1:8025:8025"         # web UI to read invite / verification emails
+    networks: [backend, mailui]
+    restart: unless-stopped
+
+secrets:
+  db_password:
+    file: ./secrets/db_password
+
+networks:
+  backend:
+    internal: true    # db, api, mailpit: no route to the internet
+  edge: {}            # caddy <-> api
+  mailui: {}          # only so Mailpit's UI port can be published
+
+volumes:
+  db-data:
+  api-data:
+  caddy-data:

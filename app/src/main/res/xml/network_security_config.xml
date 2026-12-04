@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  The platform network stack trusts NOTHING and allows no cleartext.
+  Our API traffic uses its own trust manager that accepts only the company CA pinned at
+  enrollment, so the app can never be pointed at some other "trusted" server by a public CA
+  or a user-installed certificate.
+-->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="false">
+        <trust-anchors />
+    </base-config>
+</network-security-config>

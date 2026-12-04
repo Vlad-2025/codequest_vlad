@@ -1,0 +1,38 @@
+# Caddy is the only way into the API: TLS 1.3 only, client certificate required.
+{
+	# No admin API inside the container.
+	admin off
+	# We bring our own company CA: no ACME, no HTTP->HTTPS redirect listener.
+	auto_https off
+	servers {
+		# No HTTP/3: adb reverse forwards TCP only.
+		protocols h1 h2
+	}
+}
+
+https://:8443 {
+	tls /certs/server-chain.crt /certs/server.key {
+		protocols tls1.3
+		client_auth {
+			mode require_and_verify
+			trust_pool file /certs/ca.crt
+		}
+	}
+
+	header {
+		Strict-Transport-Security "max-age=31536000"
+		X-Content-Type-Options "nosniff"
+		Cache-Control "no-store"
+		-Server
+	}
+
+	request_body {
+		max_size 1MB
+	}
+
+	reverse_proxy api:8080 {
+		# Overwrite (never pass through) the identity headers, so a client can't forge them.
+		header_up X-Client-Cert-Sha256 {http.request.tls.client.fingerprint}
+		header_up X-Client-Cert-Subject {http.request.tls.client.subject}
+	}
+}
