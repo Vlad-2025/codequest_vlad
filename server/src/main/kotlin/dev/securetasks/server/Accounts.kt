@@ -193,7 +193,7 @@ class Accounts(private val ds: DataSource, private val ca: DeviceCa, private val
                 // New phone = new signing key. Members must be approved again; the admin stays the root
                 // (but every phone will notice the admin key changed: see README).
                 c.prepareStatement(
-                    "UPDATE users SET identity_key = NULL, membership = CASE WHEN role = 'admin' THEN membership ELSE 'pending' END WHERE id = ?",
+                    "UPDATE users SET identity_key = NULL, enc_key = NULL, enc_key_sig = NULL, membership = CASE WHEN role = 'admin' THEN membership ELSE 'pending' END WHERE id = ?",
                 ).use { it.setObject(1, user.id); it.executeUpdate() }
                 c.prepareStatement("DELETE FROM membership_certs WHERE subject_id = ? AND ? <> 'admin'").use {
                     it.setObject(1, user.id); it.setString(2, user.role); it.executeUpdate()

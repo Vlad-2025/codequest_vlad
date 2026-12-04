@@ -30,12 +30,14 @@ import dev.securetasks.app.account.Session
 import dev.securetasks.app.net.ApiClient
 import dev.securetasks.shared.ApprovalRequestDto
 import dev.securetasks.shared.CertifyRequest
+import dev.securetasks.shared.EncryptionKeys
 import dev.securetasks.shared.InvitesResponse
 import dev.securetasks.shared.Membership
 import dev.securetasks.shared.PersonDto
 import dev.securetasks.shared.Relationship
 import dev.securetasks.shared.TaskActions
 import java.text.DateFormat
+import java.util.Base64
 import java.util.Date
 
 private val Good = Color(0xFF2E7D32)
@@ -65,6 +67,7 @@ fun OrgSection(
     var verdicts by remember { mutableStateOf<Map<String, Membership.Verdict>>(emptyMap()) }
     var myKey by remember { mutableStateOf<String?>(null) }
     var keyWarning by remember { mutableStateOf<String?>(null) }
+    var encKeyMissing by remember { mutableStateOf(false) }
 
     fun reload(label: String = "Refresh", before: suspend (ApiClient) -> String? = { null }) = run(label) {
         val client = api()
@@ -94,6 +97,14 @@ fun OrgSection(
         people = list
         waiting = client.approvals(token).waiting
 
+        // 3. Is my encryption key published (signed by me) and is it the one on this phone?
+        val myBundle = Base64.getEncoder().encodeToString(store.encryptionKeys().publicBundle)
+        val meListed = list.firstOrNull { it.id == me.id }
+        encKeyMissing = meListed?.encryptionKey == null
+        if (meListed != null && meListed.encryptionKey != null && (meListed.encryptionKey != myBundle || !EncryptionKeys.isAuthentic(meListed, serverUrl))) {
+            keyWarning = "The server shows a different or unsigned encryption key for you."
+        }
+
         message ?: "Up to date: ${list.size} people, ${waiting.size} waiting for your approval."
     }
 
@@ -118,6 +129,24 @@ fun OrgSection(
                 Text("Your safety code: ${Membership.safetyCode(it)}", fontFamily = FontFamily.Monospace)
             }
             keyWarning?.let { Text("⚠ $it", color = Bad) }
+            if (encKeyMissing && myId != null && verdicts[myId] is Membership.Verdict.Verified) {
+                Text(
+                    "To receive tasks from others, publish your encryption key. It's signed with your fingerprint, " +
+                        "so the server can't swap it for one of its own.",
+                    style = MaterialTheme.typography.bodySmall,
+                )
+                Button(enabled = !busy, onClick = {
+                    reload("Publish key") { client ->
+                        val bundle = Base64.getEncoder().encodeToString(store.encryptionKeys().publicBundle)
+                        val statement = EncryptionKeys.statement(serverUrl, myId, bundle)
+                        val sig = store.signingKey.signWithFingerprint(context, statement, "Publish your encryption key",
+                            "So others can share tasks with you")
+                        client.registerEncryptionKey(token, bundle, sig)
+                        store.audit("encryption_key_published", Membership.keySha256(bundle).take(16))
+                        "Encryption key published (post-quantum hybrid, signed by you)."
+                    }
+                }, modifier = Modifier.fillMaxWidth()) { Text("Publish encryption key (fingerprint)") }
+            }
         }
     }
 

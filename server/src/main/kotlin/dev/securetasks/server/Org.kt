@@ -137,7 +137,7 @@ class Org(
         val myId = UUID.fromString(me.id)
         c.prepareStatement(
             """
-            SELECT u.id, u.email, u.role, u.membership, u.identity_key, m.issuer_id, m.statement, m.signature,
+            SELECT u.id, u.email, u.role, u.membership, u.identity_key, m.issuer_id, m.statement, m.signature, u.enc_key, u.enc_key_sig,
                    CASE
                      WHEN u.id = ? THEN 'you'
                      WHEN EXISTS (SELECT 1 FROM relationships r WHERE r.from_user = u.id AND r.to_user = ? AND r.kind = 'manages') THEN 'manages_you'
@@ -161,10 +161,12 @@ class Org(
                         id = rs.getObject(1, UUID::class.java).toString(),
                         email = rs.getString(2),
                         role = rs.getString(3),
-                        relation = rs.getString(9),
+                        relation = rs.getString(11),
                         membership = rs.getString(4),
                         identityKey = rs.getBytes(5)?.let { b64.encodeToString(it) },
                         certificate = cert,
+                        encryptionKey = rs.getBytes(9)?.let { b64.encodeToString(it) },
+                        encryptionKeySignature = rs.getBytes(10)?.let { b64.encodeToString(it) },
                     )
                 }
                 OrgResponse(people)
@@ -246,14 +248,14 @@ class Org(
         }
 
         /** Any direct relation between a and b, in either direction. */
-        private fun related(c: Connection, a: UUID, b: UUID): Boolean =
+        internal fun related(c: Connection, a: UUID, b: UUID): Boolean =
             c.prepareStatement("SELECT 1 FROM relationships WHERE (from_user = ? AND to_user = ?) OR (from_user = ? AND to_user = ?)").use { ps ->
                 ps.setObject(1, a); ps.setObject(2, b); ps.setObject(3, b); ps.setObject(4, a)
                 ps.executeQuery().use { it.next() }
             }
 
         /** Does [manager] manage [person], directly or through any number of levels? */
-        private fun manages(c: Connection, manager: UUID, person: UUID): Boolean =
+        internal fun manages(c: Connection, manager: UUID, person: UUID): Boolean =
             c.prepareStatement(
                 """
                 WITH RECURSIVE below(id) AS (

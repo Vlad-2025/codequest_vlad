@@ -56,7 +56,7 @@ Self-hosted, end-to-end-secured task manager: one server per company, Android cl
   - Demo attack: flip one byte of a task's ciphertext, then Refresh on the phone -> ⚠ tampered:
     `docker compose exec db psql -U securetasks -c "update tasks set ciphertext = overlay(ciphertext placing '\\x00'::bytea from 20 for 1) where not deleted"`
 
-- **Milestone 4b (this step):** audit logs, on the server AND on each phone.
+- **Milestone 4b (done):** audit logs, on the server AND on each phone.
   - Server: every important action (accounts, logins, invites, approvals, every task change) is an
     entry in an append-only table (the database refuses UPDATE/DELETE). Each entry's hash includes the
     previous one; every 10 entries the server signs the latest hash with its own audit key.
@@ -67,6 +67,21 @@ Self-hosted, end-to-end-secured task manager: one server per company, Android cl
     (append-only). Then as the database owner, bypass it:
     `infra/scripts/db.sh "alter table audit_log disable trigger audit_log_no_change; update audit_log set action='nothing' where seq=3; alter table audit_log enable trigger audit_log_no_change"`
     -> admin taps **Verify whole server log**: "Server chain BROKEN: entry 3 was altered".
+
+- **Milestone 5 (this step):** assignment and delegation.
+  - Each person publishes their encryption key **signed with their fingerprint** ("Your membership"
+    card), so the server can't swap in its own key to read tasks given to them.
+  - **Delegate** gives a task to someone: the task key is wrapped for their key only, the hand-off is
+    signed. The chain shows above the card ("ceo → ana → you · 2 of 3 levels used").
+  - Rules, enforced by the app (only valid people offered), the server (refuses), and provable from
+    the signatures (every phone re-checks every hand-off):
+    at most 3 levels · nobody receives a task twice (creator included) · only to people you manage
+    (at any distance) or your equals, never upward.
+  - Recipients can change the status and delegate further; only the creator edits or deletes.
+  - Demo attack (4th level refused by the server, shown in the terminal):
+    have the level-3 person try in the app (no Delegate button), then show the server log line
+    `docker compose logs api | grep -i "level 3 of 3"` after a crafted request, or simply point at the
+    `CHECK (depth BETWEEN 1 AND 3)` in the database: `infra/scripts/db.sh "\\d task_edges"`.
 
 ## Looking at the server database
 `infra/scripts/db.sh` opens psql (`\dt` lists tables, `\d tasks` shows one, `\q` quits), or run one query:

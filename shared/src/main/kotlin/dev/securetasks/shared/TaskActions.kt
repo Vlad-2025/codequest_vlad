@@ -25,11 +25,13 @@ object TaskActions {
     const val UPDATE = "update"
     const val STATUS = "status"
     const val DELETE = "delete"
-    val all = setOf(CREATE, UPDATE, STATUS, DELETE)
+    const val DELEGATE = "delegate"
+    val all = setOf(CREATE, UPDATE, STATUS, DELETE, DELEGATE)
 
     /** "No previous action" (first statement of a task). */
     const val GENESIS = "0"
-    private const val HEADER = "securetasks-action-v1"
+    private const val HEADER_V1 = "securetasks-action-v1"
+    private const val HEADER = "securetasks-action-v2"
 
     data class Statement(
         val server: String,
@@ -47,6 +49,10 @@ object TaskActions {
         /** Per-person counter that only goes up: an old statement can't be replayed. */
         val seq: Long,
         val timeMillis: Long,
+        /** delegate: who receives the task (user id); otherwise "-". */
+        val target: String = "-",
+        /** delegate: the recipient's level (1..MAX_DELEGATION_DEPTH); otherwise 0. */
+        val depth: Int = 0,
     ) {
         fun encode(): String = listOf(
             HEADER,
@@ -61,12 +67,18 @@ object TaskActions {
             "prev=$prevHash",
             "seq=$seq",
             "time=$timeMillis",
+            "target=$target",
+            "depth=$depth",
         ).joinToString("\n")
+
+        /** The old 12-line format, for tasks created before delegation existed. */
+        fun encodeV1(): String = encode().split("\n").take(12).joinToString("\n").replaceFirst(HEADER, HEADER_V1)
     }
 
     fun parse(text: String): Statement {
         val lines = text.split("\n")
-        require(lines.size == 12 && lines[0] == HEADER) { "Not a task action statement" }
+        val v1 = lines.size == 12 && lines[0] == HEADER_V1
+        require(v1 || (lines.size == 14 && lines[0] == HEADER)) { "Not a task action statement" }
         fun f(i: Int, name: String): String {
             require(lines[i].startsWith("$name=")) { "Field $name missing" }
             return lines[i].removePrefix("$name=")
@@ -75,8 +87,10 @@ object TaskActions {
             server = f(1, "server"), actorId = f(2, "actor"), action = f(3, "action"), taskId = f(4, "task"),
             version = f(5, "version").toInt(), status = f(6, "status"), contentSha256 = f(7, "content"),
             keysSha256 = f(8, "keys"), prevHash = f(9, "prev"), seq = f(10, "seq").toLong(), timeMillis = f(11, "time").toLong(),
+            target = if (v1) "-" else f(12, "target"),
+            depth = if (v1) 0 else f(13, "depth").toInt(),
         )
-        require(s.encode() == text) { "Statement is not in canonical form" }
+        require((if (v1) s.encodeV1() else s.encode()) == text) { "Statement is not in canonical form" }
         return s
     }
 
@@ -123,7 +137,12 @@ data class TaskDto(
     val lastSignature: String,
     val lastActorId: String,
     val updatedAtMillis: Long,
+    /** Every delegation of this task: who passed it to whom, at which level, signed by the giver. */
+    val edges: List<EdgeDto> = emptyList(),
 )
+
+@Serializable
+data class EdgeDto(val fromId: String, val toId: String, val depth: Int, val statement: String, val signature: String)
 
 @Serializable
 data class TasksResponse(val tasks: List<TaskDto>)

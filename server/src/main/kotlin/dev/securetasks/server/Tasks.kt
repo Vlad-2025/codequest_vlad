@@ -1,7 +1,9 @@
 package dev.securetasks.server
 
+import dev.securetasks.shared.EdgeDto
 import dev.securetasks.shared.Membership
 import dev.securetasks.shared.OkResponse
+import dev.securetasks.shared.Policy
 import dev.securetasks.shared.TaskActionRequest
 import dev.securetasks.shared.TaskActions
 import dev.securetasks.shared.TaskDto
@@ -17,12 +19,19 @@ import javax.sql.DataSource
 import kotlin.math.abs
 
 /**
- * Tasks. The server never sees task content: it stores ciphertext and wrapped keys, and it
- * checks every signed change before accepting it:
+ * Tasks. The server never sees task content: it stores ciphertext and wrapped keys, and checks
+ * every signed change before accepting it:
  *  - signed by the actor's registered signing key, actor approved (certified),
  *  - names this server, the right task, the next version and the latest previous statement,
  *  - matches the ciphertext / keys actually sent, and its counter is higher than any before.
- * Milestone 4a: only the creator can change a task (assignment comes next).
+ *
+ * Who may do what:
+ *  - creator: edit content, delete, change status, delegate
+ *  - recipients (anyone the task was delegated to): change status, delegate further
+ * Delegation rules (also checked by the app and provable from the signatures):
+ *  - at most Policy.MAX_DELEGATION_DEPTH levels (creator's first hand-off is level 1),
+ *  - nobody receives the same task twice, and the creator counts as having received it,
+ *  - only downward (someone you manage, at any distance) or sideways (your equal), never upward.
  */
 class Tasks(private val ds: DataSource, private val serverUrl: String) {
 
@@ -31,7 +40,8 @@ class Tasks(private val ds: DataSource, private val serverUrl: String) {
     private val b64d = Base64.getDecoder()
 
     fun list(me: UserDto): TasksResponse = ds.connection.use { c ->
-        c.prepareStatement(
+        val myId = UUID.fromString(me.id)
+        val tasks = c.prepareStatement(
             """
             SELECT t.id, t.creator_id, t.status, t.version, t.deleted, t.ciphertext, k.wrapped,
                    a.statement, a.signature, a.actor_id, t.updated_at
@@ -39,11 +49,11 @@ class Tasks(private val ds: DataSource, private val serverUrl: String) {
             LEFT JOIN task_keys k ON k.task_id = t.id AND k.user_id = ?
             JOIN task_actions a ON a.hash = t.last_action_hash
             WHERE k.user_id IS NOT NULL OR t.creator_id = ?
+               OR EXISTS (SELECT 1 FROM task_edges e WHERE e.task_id = t.id AND e.to_user = ?)
             ORDER BY t.deleted, t.updated_at DESC
             """.trimIndent(),
         ).use { ps ->
-            val myId = UUID.fromString(me.id)
-            ps.setObject(1, myId); ps.setObject(2, myId)
+            ps.setObject(1, myId); ps.setObject(2, myId); ps.setObject(3, myId)
             ps.executeQuery().use { rs ->
                 val out = ArrayList<TaskDto>()
                 while (rs.next()) {
@@ -61,10 +71,22 @@ class Tasks(private val ds: DataSource, private val serverUrl: String) {
                         updatedAtMillis = rs.getTimestamp(11).time,
                     )
                 }
-                TasksResponse(out)
+                out
             }
         }
+        TasksResponse(tasks.map { it.copy(edges = edges(c, UUID.fromString(it.id))) })
     }
+
+    private fun edges(c: Connection, taskId: UUID): List<EdgeDto> =
+        c.prepareStatement("SELECT from_user, to_user, depth, statement, signature FROM task_edges WHERE task_id = ? ORDER BY depth, created_at").use { ps ->
+            ps.setObject(1, taskId)
+            ps.executeQuery().use { rs ->
+                val out = ArrayList<EdgeDto>()
+                while (rs.next()) out += EdgeDto(rs.getObject(1, UUID::class.java).toString(), rs.getObject(2, UUID::class.java).toString(),
+                    rs.getInt(3), rs.getString(4), b64.encodeToString(rs.getBytes(5)))
+                out
+            }
+        }
 
     fun apply(me: UserDto, req: TaskActionRequest): OkResponse {
         if (me.membership != Membership.CERTIFIED) throw ApiException.forbidden("not_approved", "Tasks unlock once your membership is approved.")
@@ -102,27 +124,25 @@ class Tasks(private val ds: DataSource, private val serverUrl: String) {
                 val keys = req.wrappedKeys ?: reject("no keys")
                 if (TaskActions.contentDigest(ct) != st.contentSha256) reject("the content doesn't match the signature")
                 if (TaskActions.keysDigest(keys) != st.keysSha256) reject("the keys don't match the signature")
-                if (me.id !in keys) reject("the creator must be able to read their own task")
-                if (keys.size != 1) reject("sharing with others comes with assignment (next milestone)")
+                if (keys.keys != setOf(me.id)) reject("a new task is readable by its creator only; delegate to share it")
 
                 c.prepareStatement("INSERT INTO tasks (id, creator_id, status, version, ciphertext, last_action_hash) VALUES (?, ?, 'open', 1, ?, ?)").use { ps ->
                     ps.setObject(1, taskId); ps.setObject(2, myId); ps.setBytes(3, b64d.decode(ct)); ps.setString(4, hash); ps.executeUpdate()
                 }
-                keys.forEach { (uid, w) ->
-                    c.prepareStatement("INSERT INTO task_keys (task_id, user_id, wrapped) VALUES (?, ?, ?)").use { ps ->
-                        ps.setObject(1, taskId); ps.setObject(2, UUID.fromString(uid)); ps.setBytes(3, b64d.decode(w)); ps.executeUpdate()
-                    }
-                }
+                insertKey(c, taskId, myId, keys.getValue(me.id))
             } else {
                 if (cur == null) reject("unknown task")
                 if (cur.deleted) reject("the task was deleted")
-                if (cur.creator != myId) throw ApiException.forbidden("not_allowed", "Only the task's creator can change it (for now).")
                 if (st.version != cur.version + 1) reject("version must be ${cur.version + 1}")
                 if (st.prevHash != cur.lastHash) reject("it doesn't follow the latest change (someone changed the task meanwhile)")
-                if (st.keysSha256 != "-" || req.wrappedKeys != null) reject("keys only travel with a new task")
+                val isCreator = cur.creator == myId
+                val myDepth = if (isCreator) 0 else depthOf(c, taskId, myId)
+                    ?: throw ApiException.forbidden("not_allowed", "This task wasn't given to you.")
 
                 when (st.action) {
                     TaskActions.UPDATE -> {
+                        if (!isCreator) throw ApiException.forbidden("not_allowed", "Only the task's creator can edit it.")
+                        noKeys(st, req)
                         val ct = req.ciphertext ?: reject("no content")
                         if (TaskActions.contentDigest(ct) != st.contentSha256) reject("the content doesn't match the signature")
                         c.prepareStatement("UPDATE tasks SET ciphertext = ?, status = ?, version = ?, last_action_hash = ?, updated_at = now() WHERE id = ?").use { ps ->
@@ -131,19 +151,51 @@ class Tasks(private val ds: DataSource, private val serverUrl: String) {
                         }
                     }
                     TaskActions.STATUS -> {
+                        noKeys(st, req)
                         if (req.ciphertext != null) reject("a status change doesn't carry content")
                         if (TaskActions.sha256Hex(cur.ciphertext) != st.contentSha256) reject("it refers to different content")
-                        c.prepareStatement("UPDATE tasks SET status = ?, version = ?, last_action_hash = ?, updated_at = now() WHERE id = ?").use { ps ->
-                            ps.setString(1, st.status); ps.setInt(2, st.version); ps.setString(3, hash); ps.setObject(4, taskId); ps.executeUpdate()
-                        }
+                        bump(c, taskId, st.status, st.version, hash)
                     }
                     TaskActions.DELETE -> {
+                        if (!isCreator) throw ApiException.forbidden("not_allowed", "Only the task's creator can delete it.")
+                        noKeys(st, req)
                         if (st.contentSha256 != "-") reject("a deletion carries no content")
                         // Crypto-shredding on the server too: ciphertext and every wrapped key are destroyed.
                         c.prepareStatement("DELETE FROM task_keys WHERE task_id = ?").use { it.setObject(1, taskId); it.executeUpdate() }
                         c.prepareStatement("UPDATE tasks SET deleted = true, ciphertext = ''::bytea, version = ?, last_action_hash = ?, updated_at = now() WHERE id = ?").use { ps ->
                             ps.setInt(1, st.version); ps.setString(2, hash); ps.setObject(3, taskId); ps.executeUpdate()
                         }
+                    }
+                    TaskActions.DELEGATE -> {
+                        val to = runCatching { UUID.fromString(st.target) }.getOrNull() ?: reject("no recipient")
+                        val newDepth = myDepth + 1
+                        if (st.depth != newDepth) reject("the level must be $newDepth")
+                        if (newDepth > Policy.MAX_DELEGATION_DEPTH) {
+                            throw ApiException.forbidden("too_deep", "This task is already at level $myDepth of ${Policy.MAX_DELEGATION_DEPTH}: it can't be delegated further.")
+                        }
+                        if (to == cur.creator || depthOf(c, taskId, to) != null) {
+                            throw ApiException.forbidden("already_received", "That person already has this task (nobody receives a task twice).")
+                        }
+                        if (!(Org.manages(c, myId, to) || isEqual(c, myId, to))) {
+                            throw ApiException.forbidden("not_downward", "You can delegate only to people you manage or to your equals, never upward.")
+                        }
+                        val recipientOk = c.prepareStatement("SELECT membership = 'certified' AND enc_key IS NOT NULL FROM users WHERE id = ?").use { ps ->
+                            ps.setObject(1, to); ps.executeQuery().use { rs -> rs.next() && rs.getBoolean(1) }
+                        }
+                        if (!recipientOk) throw ApiException.forbidden("recipient_not_ready", "That person isn't approved or hasn't published an encryption key yet.")
+                        if (req.ciphertext != null) reject("a delegation doesn't carry content")
+                        if (TaskActions.sha256Hex(cur.ciphertext) != st.contentSha256) reject("it refers to different content")
+                        val keys = req.wrappedKeys ?: reject("no key for the recipient")
+                        if (keys.keys != setOf(to.toString())) reject("the key must be for the recipient only")
+                        if (TaskActions.keysDigest(keys) != st.keysSha256) reject("the key doesn't match the signature")
+
+                        insertKey(c, taskId, to, keys.getValue(to.toString()))
+                        c.prepareStatement("INSERT INTO task_edges (task_id, from_user, to_user, depth, statement, signature) VALUES (?, ?, ?, ?, ?, ?)").use { ps ->
+                            ps.setObject(1, taskId); ps.setObject(2, myId); ps.setObject(3, to); ps.setInt(4, newDepth)
+                            ps.setString(5, req.statement); ps.setBytes(6, b64d.decode(req.signature))
+                            ps.executeUpdate()
+                        }
+                        bump(c, taskId, st.status, st.version, hash)
                     }
                 }
             }
@@ -153,10 +205,42 @@ class Tasks(private val ds: DataSource, private val serverUrl: String) {
                 ps.setBytes(5, b64d.decode(req.signature)); ps.setString(6, hash)
                 ps.executeUpdate()
             }
-            AuditLog.append(c, myId, "task_${st.action}", st.taskId, hash)
+            AuditLog.append(c, myId, "task_${st.action}", if (st.action == TaskActions.DELEGATE) "${st.taskId}>${st.target}" else st.taskId, hash)
             log.info("Task {} {} v{} by {}", st.taskId.take(8), st.action, st.version, me.email)
         }
         return OkResponse()
+    }
+
+    // ------------------------------------------------------------------ helpers
+
+    private fun noKeys(st: TaskActions.Statement, req: TaskActionRequest) {
+        if (st.keysSha256 != "-" || req.wrappedKeys != null || st.target != "-") {
+            throw ApiException.badRequest("rejected", "Change refused: keys only travel with a new task or a delegation.")
+        }
+    }
+
+    /** The level at which [user] received the task, or null if they never did. */
+    private fun depthOf(c: Connection, taskId: UUID, user: UUID): Int? =
+        c.prepareStatement("SELECT depth FROM task_edges WHERE task_id = ? AND to_user = ?").use { ps ->
+            ps.setObject(1, taskId); ps.setObject(2, user)
+            ps.executeQuery().use { rs -> if (rs.next()) rs.getInt(1) else null }
+        }
+
+    private fun isEqual(c: Connection, a: UUID, b: UUID): Boolean =
+        c.prepareStatement("SELECT 1 FROM relationships WHERE from_user = ? AND to_user = ? AND kind = 'equal'").use { ps ->
+            ps.setObject(1, a); ps.setObject(2, b); ps.executeQuery().use { it.next() }
+        }
+
+    private fun insertKey(c: Connection, taskId: UUID, user: UUID, wrappedB64: String) {
+        c.prepareStatement("INSERT INTO task_keys (task_id, user_id, wrapped) VALUES (?, ?, ?)").use { ps ->
+            ps.setObject(1, taskId); ps.setObject(2, user); ps.setBytes(3, b64d.decode(wrappedB64)); ps.executeUpdate()
+        }
+    }
+
+    private fun bump(c: Connection, taskId: UUID, status: String, version: Int, hash: String) {
+        c.prepareStatement("UPDATE tasks SET status = ?, version = ?, last_action_hash = ?, updated_at = now() WHERE id = ?").use { ps ->
+            ps.setString(1, status); ps.setInt(2, version); ps.setString(3, hash); ps.setObject(4, taskId); ps.executeUpdate()
+        }
     }
 
     private fun checkAndBumpSeq(c: Connection, userId: UUID, seq: Long) {

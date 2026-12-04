@@ -9,6 +9,7 @@ import dev.securetasks.shared.HealthResponse
 import dev.securetasks.shared.LoginRequest
 import dev.securetasks.shared.OkResponse
 import dev.securetasks.shared.Protocol
+import dev.securetasks.shared.RegisterEncryptionKeyRequest
 import dev.securetasks.shared.RegisterIdentityRequest
 import dev.securetasks.shared.TaskActionRequest
 import dev.securetasks.shared.UserDto
@@ -185,6 +186,12 @@ fun Application.module(ds: DataSource, accounts: Accounts, org: Org, memberships
                 val me = call.user()
                 val req = call.receive<RegisterIdentityRequest>()
                 call.respond(withContext(Dispatchers.IO) { memberships.registerIdentity(me, req) })
+            }
+
+            post("/encryption-key") {
+                val me = call.user()
+                val req = call.receive<RegisterEncryptionKeyRequest>()
+                call.respond(withContext(Dispatchers.IO) { memberships.registerEncryptionKey(me, req) })
             }
 
             get("/approvals") {

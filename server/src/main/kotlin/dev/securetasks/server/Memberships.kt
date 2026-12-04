@@ -3,6 +3,8 @@ package dev.securetasks.server
 import dev.securetasks.shared.ApprovalRequestDto
 import dev.securetasks.shared.ApprovalsResponse
 import dev.securetasks.shared.CertifyRequest
+import dev.securetasks.shared.EncryptionKeys
+import dev.securetasks.shared.RegisterEncryptionKeyRequest
 import dev.securetasks.shared.Membership
 import dev.securetasks.shared.OkResponse
 import dev.securetasks.shared.RegisterIdentityRequest
@@ -51,6 +53,32 @@ class Memberships(private val ds: DataSource, private val serverUrl: String) {
             ).use { ps -> ps.setBytes(1, der); ps.setObject(2, myId); ps.executeUpdate() }
             AuditLog.append(c, myId, "signing_key_registered", Membership.keySha256(req.publicKey).take(16))
             log.info("Signing key registered for {}", me.email)
+        }
+        return OkResponse()
+    }
+
+    /** Publishes my encryption key bundle, signed by my signing key. Once per account. */
+    fun registerEncryptionKey(me: UserDto, req: RegisterEncryptionKeyRequest): OkResponse {
+        val myKey = me.identityKey ?: throw ApiException.forbidden("no_key", "Set up your signing key first.")
+        val bundle = runCatching { Base64.getDecoder().decode(req.bundle) }.getOrNull()
+            ?: throw ApiException.badRequest("bad_key", "Unreadable encryption key.")
+        if (bundle.size != 32 + 1184) throw ApiException.badRequest("bad_key", "Encryption key must be X25519 + ML-KEM-768.")
+        if (!Membership.verify(myKey, EncryptionKeys.statement(serverUrl, me.id, req.bundle), req.signature)) {
+            throw ApiException.badRequest("bad_signature", "The encryption key isn't signed by your signing key.")
+        }
+        val myId = UUID.fromString(me.id)
+        ds.tx { c ->
+            val current = c.prepareStatement("SELECT enc_key FROM users WHERE id = ? FOR UPDATE").use { ps ->
+                ps.setObject(1, myId); ps.executeQuery().use { rs -> if (rs.next()) rs.getBytes(1) else null }
+            }
+            if (current != null) {
+                if (current.contentEquals(bundle)) return@tx
+                throw ApiException(HttpStatusCode.Conflict, "key_exists", "This account already has a different encryption key.")
+            }
+            c.prepareStatement("UPDATE users SET enc_key = ?, enc_key_sig = ? WHERE id = ?").use { ps ->
+                ps.setBytes(1, bundle); ps.setBytes(2, Base64.getDecoder().decode(req.signature)); ps.setObject(3, myId); ps.executeUpdate()
+            }
+            AuditLog.append(c, myId, "encryption_key_published", Membership.keySha256(req.bundle).take(16))
         }
         return OkResponse()
     }

@@ -18,6 +18,7 @@ import dev.securetasks.shared.LoginResponse
 import dev.securetasks.shared.OkResponse
 import dev.securetasks.shared.OrgResponse
 import dev.securetasks.shared.Protocol
+import dev.securetasks.shared.RegisterEncryptionKeyRequest
 import dev.securetasks.shared.RegisterIdentityRequest
 import dev.securetasks.shared.TaskActionRequest
 import dev.securetasks.shared.TasksResponse
@@ -118,6 +119,9 @@ class ApiClient(account: AccountStore.Account, store: AccountStore) {
 
     suspend fun registerIdentity(token: String, publicKeyBase64: String): OkResponse =
         post("/identity", RegisterIdentityRequest(publicKeyBase64), token)
+
+    suspend fun registerEncryptionKey(token: String, bundle: String, signature: String): OkResponse =
+        post("/encryption-key", RegisterEncryptionKeyRequest(bundle, signature), token)
 
     suspend fun approvals(token: String): ApprovalsResponse = get("/approvals", token)
 

@@ -1,11 +1,11 @@
 package dev.securetasks.app.ui
 
-import android.content.Context
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.HorizontalDivider
@@ -26,8 +26,10 @@ import androidx.compose.ui.unit.dp
 import dev.securetasks.app.account.AccountStore
 import dev.securetasks.app.account.Session
 import dev.securetasks.app.net.ApiClient
+import dev.securetasks.shared.EncryptionKeys
 import dev.securetasks.shared.Membership
 import dev.securetasks.shared.PersonDto
+import dev.securetasks.shared.Policy
 import dev.securetasks.shared.TaskActionRequest
 import dev.securetasks.shared.TaskActions
 import dev.securetasks.shared.TaskCrypto
@@ -40,8 +42,9 @@ import java.util.UUID
 
 private val Ok = Color(0xFF2E7D32)
 private val Warn = Color(0xFFC62828)
+private val Muted = Color(0xFF757575)
 
-/** A task as shown on screen: decrypted here, with the result of checking its signature. */
+/** A task as shown on screen: decrypted here, with the result of checking its signatures. */
 private class ShownTask(
     val dto: TaskDto,
     val payload: TaskPayload?,
@@ -51,12 +54,12 @@ private class ShownTask(
 )
 
 /**
- * Your tasks, end-to-end encrypted.
+ * Tasks, end-to-end encrypted, with delegation.
  *
- * On this phone: content is encrypted with a per-task key, which is wrapped with your hybrid
- * (X25519 + ML-KEM-768) key; every change is a statement you sign with your fingerprint.
- * When showing tasks, the phone checks the latest signed statement against the ciphertext
- * and decrypts; anything that doesn't add up is shown as ⚠ instead of being trusted.
+ * On this phone: content is encrypted with a per-task key; that key is wrapped with each reader's
+ * hybrid (X25519 + ML-KEM-768) key; every change, including every delegation, is a statement signed
+ * with a fingerprint. When showing tasks the phone re-checks the latest change and every delegation
+ * record, and decrypts; anything that doesn't add up is shown as ⚠ instead of being trusted.
  */
 @Composable
 fun TasksSection(
@@ -70,15 +73,19 @@ fun TasksSection(
     val context = LocalContext.current
     val json = remember { Json { ignoreUnknownKeys = true } }
     var tasks by remember { mutableStateOf<List<ShownTask>>(emptyList()) }
+    var people by remember { mutableStateOf<Map<String, PersonDto>>(emptyMap()) }
+    var verified by remember { mutableStateOf<Set<String>>(emptySet()) }
     val myId = Session.user?.id
 
     fun reload(label: String = "Refresh tasks", action: suspend (ApiClient) -> String? = { null }) = run(label) {
         val client = api()
         val message = action(client)
-        val people = client.org(token).people.associateBy { it.id }
+        val byId = client.org(token).people.associateBy { it.id }
         val trusted = store.trustedAdminKey()
         val mine = store.encryptionKeys()
-        tasks = client.tasks(token).tasks.map { verifyAndDecrypt(it, people, trusted, serverUrl, store, mine, myId, json) }
+        verified = byId.keys.filter { Membership.check(it, byId, serverUrl, trusted) is Membership.Verdict.Verified }.toSet()
+        people = byId
+        tasks = client.tasks(token).tasks.map { verifyAndDecrypt(it, byId, verified, serverUrl, store, mine, myId, json) }
         message ?: "Tasks up to date: ${tasks.count { !it.dto.deleted }}."
     }
 
@@ -88,13 +95,14 @@ fun TasksSection(
     suspend fun send(
         client: ApiClient,
         action: String,
+        d: TaskDto?,
         taskId: String,
-        version: Int,
         status: String,
         content: String,
-        prevHash: String,
         ciphertext: String? = null,
         wrappedKeys: Map<String, String>? = null,
+        target: String = "-",
+        depth: Int = 0,
         prompt: String,
     ) {
         val statement = TaskActions.Statement(
@@ -102,23 +110,29 @@ fun TasksSection(
             actorId = myId ?: error("Not signed in"),
             action = action,
             taskId = taskId,
-            version = version,
+            version = (d?.version ?: 0) + 1,
             status = status,
             contentSha256 = content,
             keysSha256 = wrappedKeys?.let { TaskActions.keysDigest(it) } ?: "-",
-            prevHash = prevHash,
+            prevHash = d?.let { TaskActions.hash(it.lastStatement) } ?: TaskActions.GENESIS,
             seq = store.nextSeq(),
             timeMillis = System.currentTimeMillis(),
+            target = target,
+            depth = depth,
         ).encode()
         val signature = store.signingKey.signWithFingerprint(context, statement, prompt, "Your fingerprint signs this change")
         client.taskAction(token, TaskActionRequest(statement, signature, ciphertext, wrappedKeys))
-        store.audit("task_$action", taskId, TaskActions.hash(statement))
+        store.audit("task_$action", if (target != "-") "$taskId>$target" else taskId, TaskActions.hash(statement))
     }
 
     fun encryptPayload(taskId: String, key: ByteArray, p: TaskPayload): String =
         Base64.getEncoder().encodeToString(
             TaskCrypto.encrypt(key, json.encodeToString(TaskPayload.serializer(), p).toByteArray(), TaskActions.contentAad(taskId)),
         )
+
+    fun taskKey(d: TaskDto): ByteArray = store.cachedTaskKey(d.id) ?: error("Task key missing on this phone")
+
+    fun name(id: String) = if (id == myId) "you" else people[id]?.email?.substringBefore('@') ?: "?"
 
     // ---------------------------------------------------------------- new task
     var title by remember { mutableStateOf("") }
@@ -130,7 +144,10 @@ fun TasksSection(
             Text("New task", style = MaterialTheme.typography.titleMedium)
             OutlinedTextField(title, { title = it }, label = { Text("Title") }, singleLine = true, modifier = Modifier.fillMaxWidth())
             OutlinedTextField(description, { description = it }, label = { Text("Description") }, modifier = Modifier.fillMaxWidth())
-            OutlinedTextField(deadline, { deadline = it }, label = { Text("Deadline (optional, e.g. 2026-12-20)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+            OutlinedTextField(
+                deadline, { deadline = it }, label = { Text("Deadline (optional, e.g. 2026-12-20)") }, singleLine = true,
+                keyboardOptions = KeyboardOptions.Default, modifier = Modifier.fillMaxWidth(),
+            )
             Button(
                 enabled = !busy && title.isNotBlank() && myId != null,
                 onClick = {
@@ -144,8 +161,8 @@ fun TasksSection(
                                 TaskCrypto.wrap(key, store.encryptionKeys().publicBundle, TaskActions.keyAad(id, myId)),
                             ),
                         )
-                        send(client, TaskActions.CREATE, id, 1, TaskStatus.OPEN, TaskActions.contentDigest(ct), TaskActions.GENESIS,
-                            ct, wrapped, prompt = "Create \"${p.title}\"")
+                        send(client, TaskActions.CREATE, null, id, TaskStatus.OPEN, TaskActions.contentDigest(ct), ct, wrapped,
+                            prompt = "Create \"${p.title}\"")
                         store.cacheTaskKey(id, key)
                         title = ""; description = ""; deadline = ""
                         "Created \"${p.title}\": encrypted on this phone, signed with your fingerprint."
@@ -158,6 +175,7 @@ fun TasksSection(
 
     // ---------------------------------------------------------------- list
     var editingId by remember { mutableStateOf<String?>(null) }
+    var delegatingId by remember { mutableStateOf<String?>(null) }
     var editTitle by remember { mutableStateOf("") }
     var editDescription by remember { mutableStateOf("") }
     var editDeadline by remember { mutableStateOf("") }
@@ -165,7 +183,7 @@ fun TasksSection(
     Card(Modifier.fillMaxWidth()) {
         Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("Your tasks", style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
+                Text("Tasks", style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
                 OutlinedButton(enabled = !busy, onClick = { reload() }) { Text("Refresh") }
             }
             if (tasks.isEmpty()) Text("No tasks yet.", style = MaterialTheme.typography.bodySmall)
@@ -178,6 +196,14 @@ fun TasksSection(
                     return@forEach
                 }
                 HorizontalDivider()
+
+                // Allocation chain above the card: "ceo → ana → you", plus "+N" for other branches.
+                val isCreator = d.creatorId == myId
+                val myDepth = if (isCreator) 0 else d.edges.firstOrNull { it.toId == myId }?.depth
+                val chain = chainText(d, myId) { name(it) }
+                val maxDepth = d.edges.maxOfOrNull { it.depth } ?: 0
+                Text("$chain · ${maxDepth} of ${Policy.MAX_DELEGATION_DEPTH} levels used", color = Muted, style = MaterialTheme.typography.bodySmall)
+
                 val p = t.payload
                 Text(p?.title ?: "🔒 (can't decrypt)", style = MaterialTheme.typography.titleSmall)
                 if (!p?.description.isNullOrBlank()) Text(p!!.description)
@@ -186,32 +212,69 @@ fun TasksSection(
                     style = MaterialTheme.typography.bodySmall,
                 )
                 if (t.problem == null) {
-                    Text("🔒 ✓ end-to-end encrypted · last change signed by ${t.signedBy}", color = Ok, style = MaterialTheme.typography.bodySmall)
+                    Text("🔒 ✓ end-to-end encrypted · last change signed by ${t.signedBy} · every hand-off signed",
+                        color = Ok, style = MaterialTheme.typography.bodySmall)
                 } else {
                     Text("⚠ ${t.problem}", color = Warn, style = MaterialTheme.typography.bodySmall)
                 }
 
-                val canAct = t.problem == null && p != null && d.creatorId == myId
-                if (editingId == d.id && p != null) {
-                    OutlinedTextField(editTitle, { editTitle = it }, label = { Text("Title") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                    OutlinedTextField(editDescription, { editDescription = it }, label = { Text("Description") }, modifier = Modifier.fillMaxWidth())
-                    OutlinedTextField(editDeadline, { editDeadline = it }, label = { Text("Deadline") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Button(enabled = !busy && editTitle.isNotBlank(), onClick = {
-                            val np = TaskPayload(editTitle.trim(), editDescription.trim(), editDeadline.trim().ifBlank { null })
-                            reload("Edit task") { client ->
-                                val key = store.cachedTaskKey(d.id) ?: error("Task key missing on this phone")
-                                val ct = encryptPayload(d.id, key, np)
-                                send(client, TaskActions.UPDATE, d.id, d.version + 1, d.status, TaskActions.contentDigest(ct),
-                                    TaskActions.hash(d.lastStatement), ciphertext = ct, prompt = "Save \"${np.title}\"")
-                                editingId = null
-                                "Saved \"${np.title}\" (re-encrypted and signed)."
-                            }
-                        }) { Text("Save (fingerprint)") }
-                        OutlinedButton(onClick = { editingId = null }) { Text("Cancel") }
+                val usable = t.problem == null && p != null && myDepth != null
+                when {
+                    editingId == d.id && p != null -> {
+                        OutlinedTextField(editTitle, { editTitle = it }, label = { Text("Title") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                        OutlinedTextField(editDescription, { editDescription = it }, label = { Text("Description") }, modifier = Modifier.fillMaxWidth())
+                        OutlinedTextField(editDeadline, { editDeadline = it }, label = { Text("Deadline") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Button(enabled = !busy && editTitle.isNotBlank(), onClick = {
+                                val np = TaskPayload(editTitle.trim(), editDescription.trim(), editDeadline.trim().ifBlank { null })
+                                reload("Edit task") { client ->
+                                    val ct = encryptPayload(d.id, taskKey(d), np)
+                                    send(client, TaskActions.UPDATE, d, d.id, d.status, TaskActions.contentDigest(ct), ciphertext = ct,
+                                        prompt = "Save \"${np.title}\"")
+                                    editingId = null
+                                    "Saved \"${np.title}\" (re-encrypted and signed)."
+                                }
+                            }) { Text("Save (fingerprint)") }
+                            OutlinedButton(onClick = { editingId = null }) { Text("Cancel") }
+                        }
                     }
-                } else if (canAct) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+
+                    delegatingId == d.id && usable -> {
+                        // Only valid recipients are offered (the server and the signatures enforce the same rules).
+                        val already = d.edges.map { it.toId }.toSet() + d.creatorId
+                        val candidates = people.values.filter { person ->
+                            person.id != myId && person.id !in already &&
+                                (person.relation == "you_manage" || person.relation == "equal") &&
+                                person.id in verified && EncryptionKeys.isAuthentic(person, serverUrl)
+                        }
+                        Text("Delegate to (level ${myDepth!! + 1} of ${Policy.MAX_DELEGATION_DEPTH}):", style = MaterialTheme.typography.bodySmall)
+                        if (candidates.isEmpty()) {
+                            Text(
+                                "Nobody can receive it from you: only people who report to you or your equals, who are approved, " +
+                                    "have published an encryption key and don't have this task yet.",
+                                color = Muted, style = MaterialTheme.typography.bodySmall,
+                            )
+                        }
+                        candidates.forEach { r ->
+                            OutlinedButton(enabled = !busy, onClick = {
+                                reload("Delegate") { client ->
+                                    val wrapped = Base64.getEncoder().encodeToString(
+                                        TaskCrypto.wrap(taskKey(d), Base64.getDecoder().decode(r.encryptionKey!!), TaskActions.keyAad(d.id, r.id)),
+                                    )
+                                    send(client, TaskActions.DELEGATE, d, d.id, d.status, TaskActions.contentDigest(d.ciphertext),
+                                        wrappedKeys = mapOf(r.id to wrapped), target = r.id, depth = myDepth!! + 1,
+                                        prompt = "Give \"${p!!.title}\" to ${r.email}")
+                                    delegatingId = null
+                                    "Delegated \"${p!!.title}\" to ${r.email} (level ${myDepth!! + 1}): key wrapped for them only, signed by you."
+                                }
+                            }, modifier = Modifier.fillMaxWidth()) {
+                                Text("${r.email} · ${if (r.relation == "equal") "your equal" else "reports to you"}")
+                            }
+                        }
+                        OutlinedButton(onClick = { delegatingId = null }) { Text("Cancel") }
+                    }
+
+                    usable -> Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         val next = when (d.status) {
                             TaskStatus.OPEN -> TaskStatus.IN_PROGRESS
                             TaskStatus.IN_PROGRESS -> TaskStatus.DONE
@@ -219,24 +282,32 @@ fun TasksSection(
                         }
                         Button(enabled = !busy, onClick = {
                             reload("Status") { client ->
-                                send(client, TaskActions.STATUS, d.id, d.version + 1, next, TaskActions.contentDigest(d.ciphertext),
-                                    TaskActions.hash(d.lastStatement), prompt = "Mark \"${p!!.title}\" ${label(next)}")
+                                send(client, TaskActions.STATUS, d, d.id, next, TaskActions.contentDigest(d.ciphertext),
+                                    prompt = "Mark \"${p!!.title}\" ${label(next)}")
                                 "\"${p!!.title}\" is now ${label(next)}."
                             }
                         }) { Text(if (next == TaskStatus.OPEN) "Reopen" else label(next)) }
-                        OutlinedButton(enabled = !busy, onClick = {
-                            editTitle = p!!.title; editDescription = p.description; editDeadline = p.deadline.orEmpty()
-                            editingId = d.id
-                        }) { Text("Edit") }
-                        OutlinedButton(enabled = !busy, onClick = {
-                            reload("Delete") { client ->
-                                send(client, TaskActions.DELETE, d.id, d.version + 1, d.status, "-",
-                                    TaskActions.hash(d.lastStatement), prompt = "Delete \"${p!!.title}\"")
-                                store.forgetTaskKey(d.id)
-                                "Deleted \"${p!!.title}\": its key is destroyed on this phone and on the server."
-                            }
-                        }) { Text("Delete") }
+                        if (myDepth!! < Policy.MAX_DELEGATION_DEPTH) {
+                            OutlinedButton(enabled = !busy, onClick = { delegatingId = d.id; editingId = null }) { Text("Delegate") }
+                        }
+                        if (isCreator) {
+                            OutlinedButton(enabled = !busy, onClick = {
+                                editTitle = p!!.title; editDescription = p.description; editDeadline = p.deadline.orEmpty()
+                                editingId = d.id; delegatingId = null
+                            }) { Text("Edit") }
+                            OutlinedButton(enabled = !busy, onClick = {
+                                reload("Delete") { client ->
+                                    send(client, TaskActions.DELETE, d, d.id, d.status, "-", prompt = "Delete \"${p!!.title}\"")
+                                    store.forgetTaskKey(d.id)
+                                    "Deleted \"${p!!.title}\": its keys are destroyed on the server and here."
+                                }
+                            }) { Text("Delete") }
+                        }
                     }
+                }
+                if (usable && myDepth == Policy.MAX_DELEGATION_DEPTH) {
+                    Text("You're at level ${Policy.MAX_DELEGATION_DEPTH} of ${Policy.MAX_DELEGATION_DEPTH}: this task can't be delegated further.",
+                        color = Muted, style = MaterialTheme.typography.bodySmall)
                 }
             }
         }
@@ -250,11 +321,35 @@ private fun label(status: String) = when (status) {
     else -> status
 }
 
-/** Checks a task's latest signed statement and decrypts its content. Never throws. */
+/**
+ * "creator → … → you" if the task reached me through delegation; "you → ana, bob" if I created it.
+ * "+N" counts hand-offs not shown in that line (other branches).
+ */
+private fun chainText(d: TaskDto, myId: String?, name: (String) -> String): String {
+    val byRecipient = d.edges.associateBy { it.toId }
+    val line = if (d.creatorId == myId || myId !in byRecipient) {
+        val first = d.edges.filter { it.fromId == d.creatorId }.map { name(it.toId) }
+        listOf(name(d.creatorId)) + (if (first.isEmpty()) emptyList() else listOf(first.joinToString(", ")))
+    } else {
+        val path = ArrayList<String>()
+        var cur: String? = myId
+        var guard = 0
+        while (cur != null && guard++ < 10) {
+            path += cur
+            cur = byRecipient[cur]?.fromId
+        }
+        path.reversed().map(name)
+    }
+    val shown = if (d.creatorId == myId || myId !in byRecipient) d.edges.count { it.fromId == d.creatorId } else line.size - 1
+    val extra = d.edges.size - shown
+    return line.joinToString(" → ") + if (extra > 0) "  +$extra" else ""
+}
+
+/** Checks the latest signed change and every delegation record, then decrypts. Never throws. */
 private fun verifyAndDecrypt(
     d: TaskDto,
     people: Map<String, PersonDto>,
-    trustedAdminKey: String?,
+    verified: Set<String>,
     serverUrl: String,
     store: AccountStore,
     mine: TaskCrypto.KeyPair,
@@ -264,21 +359,37 @@ private fun verifyAndDecrypt(
     val actor = people[d.lastActorId]
     val signedBy = actor?.email ?: "unknown"
 
-    // 1. Is the latest change really signed by an approved person, and does it describe THIS row?
     val problem: String? = run {
+        // 1. The latest change: really signed by an approved person, and describing THIS row?
         val st = runCatching { TaskActions.parse(d.lastStatement) }.getOrNull() ?: return@run "malformed signed statement"
         if (st.server != serverUrl || st.taskId != d.id || st.actorId != d.lastActorId) return@run "statement is for something else"
         if (st.version != d.version || st.status != d.status) return@run "server shows a different version/status than was signed"
-        if (!d.deleted && st.contentSha256 != TaskActions.contentDigest(d.ciphertext)) return@run "content was changed after it was signed (tampered)"
+        if (!d.deleted && st.contentSha256 != "-" && st.contentSha256 != TaskActions.contentDigest(d.ciphertext)) {
+            return@run "content was changed after it was signed (tampered)"
+        }
         if (actor == null) return@run "signer unknown"
         val key = actor.identityKey ?: return@run "signer has no signing key"
         if (!Membership.verify(key, d.lastStatement, d.lastSignature)) return@run "signature INVALID"
-        if (Membership.check(actor.id, people, serverUrl, trustedAdminKey) !is Membership.Verdict.Verified) return@run "signer's membership isn't proven"
+        if (actor.id !in verified) return@run "signer's membership isn't proven"
+
+        // 2. Every hand-off: signed by the giver, within the level limit, nobody twice, linked from a holder.
+        val seen = mutableSetOf(d.creatorId)
+        for (e in d.edges.sortedBy { it.depth }) {
+            val es = runCatching { TaskActions.parse(e.statement) }.getOrNull() ?: return@run "malformed delegation record"
+            val giver = people[e.fromId]?.identityKey ?: return@run "delegation by an unknown person"
+            if (es.action != TaskActions.DELEGATE || es.taskId != d.id || es.actorId != e.fromId || es.target != e.toId || es.depth != e.depth) {
+                return@run "a delegation record doesn't match what was signed"
+            }
+            if (!Membership.verify(giver, e.statement, e.signature)) return@run "a delegation signature is INVALID"
+            if (e.depth > Policy.MAX_DELEGATION_DEPTH) return@run "delegated deeper than ${Policy.MAX_DELEGATION_DEPTH} levels"
+            if (e.fromId !in seen) return@run "delegated by someone who never had the task"
+            if (!seen.add(e.toId)) return@run "someone received the task twice"
+        }
         null
     }
     if (d.deleted) return ShownTask(d, null, problem, signedBy)
 
-    // 2. Decrypt with the task key (cached, or unwrapped with my hybrid key the first time).
+    // 3. Decrypt with the task key (cached, or unwrapped with my hybrid key the first time).
     val payload = runCatching {
         val taskKey = store.cachedTaskKey(d.id) ?: run {
             val wrapped = d.wrappedKey ?: error("no key for me")

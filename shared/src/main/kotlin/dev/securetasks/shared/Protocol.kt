@@ -140,7 +140,30 @@ data class PersonDto(
     val identityKey: String? = null,
     /** The signed approval, if any. Phones check it themselves; the server's word isn't enough. */
     val certificate: MembershipCertDto? = null,
+    /** Public encryption key bundle (X25519 + ML-KEM-768, base64) and its owner's signature over it. */
+    val encryptionKey: String? = null,
+    val encryptionKeySignature: String? = null,
 )
+
+@Serializable
+data class RegisterEncryptionKeyRequest(val bundle: String, val signature: String)
+
+/**
+ * A person's encryption key is published with their own signature, so the server can't swap in
+ * a key of its own to read tasks delegated to them.
+ */
+object EncryptionKeys {
+    fun statement(server: String, userId: String, bundleBase64: String): String =
+        listOf("securetasks-enckey-v1", "server=$server", "user=$userId", "bundle=${Membership.keySha256(bundleBase64)}").joinToString("\n")
+
+    /** True if [p]'s encryption key is signed by [p]'s own signing key. */
+    fun isAuthentic(p: PersonDto, server: String): Boolean {
+        val bundle = p.encryptionKey ?: return false
+        val sig = p.encryptionKeySignature ?: return false
+        val signingKey = p.identityKey ?: return false
+        return Membership.verify(signingKey, statement(server, p.id, bundle), sig)
+    }
+}
 
 @Serializable
 data class MembershipCertDto(val issuerId: String, val statement: String, val signature: String)

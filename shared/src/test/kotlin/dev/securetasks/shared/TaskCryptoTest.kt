@@ -51,6 +51,18 @@ class TaskCryptoTest {
     }
 
     @Test
+    fun delegationStatementRoundTrip() {
+        val s = TaskActions.Statement("https://x", "a", "delegate", "t", 2, "open", "c", "k", "p", 7, 8, target = "b", depth = 1)
+        assertEquals(s, TaskActions.parse(s.encode()))
+    }
+
+    @Test
+    fun oldFormatStillParses() {
+        val s = TaskActions.Statement("https://x", "a", "create", "t", 1, "open", "c", "k", "0", 5, 6)
+        assertEquals(s, TaskActions.parse(s.encodeV1()))
+    }
+
+    @Test
     fun statementRoundTrip() {
         val s = TaskActions.Statement("https://x", "a", "create", "t", 1, "open", "c", "k", "0", 5, 6)
         assertEquals(s, TaskActions.parse(s.encode()))
