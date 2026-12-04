@@ -29,7 +29,15 @@ services:
       DB_PASSWORD_FILE: /run/secrets/db_password
       DATA_DIR: /data
       PORT: "8080"
-    secrets: [db_password]
+      # The API signs phones' certificates with the company CA.
+      CA_CERT_FILE: /run/secrets/ca_cert
+      CA_KEY_FILE: /run/secrets/ca_key
+      # Company SMTP server. Demo: Mailpit (read mail at http://127.0.0.1:8025).
+      SMTP_HOST: mailpit
+      SMTP_PORT: "1025"
+      SMTP_STARTTLS: "false"
+      MAIL_FROM: "SecureTasks <no-reply@securetasks.local>"
+    secrets: [db_password, ca_cert, ca_key]
     volumes:
       - api-data:/data                # holds the one-time setup code until it is used
     networks: [backend, edge]
@@ -62,6 +70,10 @@ services:
 secrets:
   db_password:
     file: ./secrets/db_password
+  ca_cert:
+    file: ./secrets/tls/ca.crt
+  ca_key:
+    file: ./secrets/tls/ca.key
 
 networks:
   backend:

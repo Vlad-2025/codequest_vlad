@@ -1,4 +1,6 @@
-# Caddy is the only way into the API: TLS 1.3 only, client certificate required.
+# Caddy is the only way into the API: TLS 1.3 only.
+# A client certificate is optional (new phones don't have one yet) but always verified when sent;
+# the API decides which routes need one.
 {
 	# No admin API inside the container.
 	admin off
@@ -14,7 +16,7 @@ https://:8443 {
 	tls /certs/server-chain.crt /certs/server.key {
 		protocols tls1.3
 		client_auth {
-			mode require_and_verify
+			mode verify_if_given
 			trust_pool file /certs/ca.crt
 		}
 	}

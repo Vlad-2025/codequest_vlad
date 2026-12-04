@@ -19,12 +19,16 @@ object Protocol {
     /** Set by Caddy after it has verified the client certificate. Never trusted from anywhere else. */
     const val HEADER_CLIENT_CERT_SHA256 = "X-Client-Cert-Sha256"
     const val HEADER_CLIENT_CERT_SUBJECT = "X-Client-Cert-Subject"
+
+    const val MIN_PASSWORD_LENGTH = 10
 }
 
 /** Policy constants. Later milestones make most of these admin-configurable. */
 object Policy {
     const val MAX_DELEGATION_DEPTH = 3
 }
+
+// ---------------------------------------------------------------- basic
 
 @Serializable
 data class HealthResponse(
@@ -42,8 +46,54 @@ data class WhoAmIResponse(
     val clientCertSubject: String,
 )
 
+/** `error` is a stable code for programs, `message` is a sentence for people. */
 @Serializable
-data class ErrorResponse(val error: String)
+data class ErrorResponse(val error: String, val message: String = "")
+
+@Serializable
+data class OkResponse(val status: String = "ok")
+
+// ------------------------------------------------- accounts (milestone 2)
+
+@Serializable
+data class UserDto(val id: String, val email: String, val role: String)
+
+/** Step 1 of creating an account (or moving your account to this phone). */
+@Serializable
+data class EnrollStartRequest(
+    val email: String,
+    val password: String,
+    /** PEM certificate request for this phone's Keystore key. */
+    val csrPem: String,
+    /** Only for the very first account, which becomes admin. */
+    val setupCode: String? = null,
+)
+
+@Serializable
+data class EnrollStartResponse(
+    val enrollmentId: String,
+    /** "register" = new account, "reenroll" = existing account moves to this phone. */
+    val mode: String,
+)
+
+/** Step 2: the 6-digit code from the email. */
+@Serializable
+data class EnrollFinishRequest(val enrollmentId: String, val code: String)
+
+@Serializable
+data class EnrollFinishResponse(
+    /** This phone's certificate followed by the company CA, PEM. */
+    val certChainPem: String,
+    val user: UserDto,
+)
+
+@Serializable
+data class LoginRequest(val password: String)
+
+@Serializable
+data class LoginResponse(val token: String, val expiresAtMillis: Long, val user: UserDto)
+
+// ---------------------------------------------------------------- helpers
 
 enum class Compatibility { OK, APP_TOO_OLD, SERVER_TOO_OLD }
 

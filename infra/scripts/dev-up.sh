@@ -12,12 +12,15 @@ TLS="$INFRA/secrets/tls"
 [[ -x "$ROOT/gradlew" && -f "$ROOT/gradle/wrapper/gradle-wrapper.jar" ]] || {
   echo "Gradle wrapper missing: put gradlew in $ROOT and gradle-wrapper.jar in $ROOT/gradle/wrapper/" >&2; exit 1; }
 
+# Files containers read must be readable by their (different) users; secrets/ itself stays 700.
+chmod 644 "$INFRA/secrets/db_password" "$TLS/ca.key" "$TLS/ca.crt" "$TLS/server-chain.crt"
+
 echo "== Building server (host Gradle, no Docker build of Kotlin)"
 rm -rf "$ROOT/server/build/install"      # no stale jars from earlier builds
 (cd "$ROOT" && ./gradlew --quiet :server:installDist)
 
 missing=0
-for jar in kotlin-stdlib ktor-server-core postgresql flyway-core logback-classic; do
+for jar in kotlin-stdlib ktor-server-core postgresql flyway-core logback-classic bcpkix-jdk18on angus-mail; do
   ls "$LIB"/${jar}-*.jar >/dev/null 2>&1 || { echo "  MISSING: ${jar}*.jar"; missing=1; }
 done
 if [[ $missing -eq 1 ]]; then
@@ -39,6 +42,8 @@ echo "   runtime jars OK ($(ls "$LIB" | wc -l) jars)"
 echo "== Starting containers"
 cd "$INFRA"
 docker compose up -d --build
+# Caddy reads its config at start; restart it so Caddyfile edits always take effect.
+docker compose restart caddy >/dev/null
 
 if command -v adb >/dev/null && adb get-state >/dev/null 2>&1; then
   adb reverse tcp:8443 tcp:8443 >/dev/null

@@ -11,7 +11,7 @@ COPY build/install/server/lib /opt/server/lib
 # Host files may be private (umask 077). Make the jars root-owned and world-readable, not
 # writable: the app user can load the code but never change it. Then check nothing is missing.
 RUN chown -R root:root /opt/server && chmod -R u=rwX,go=rX /opt/server \
- && for jar in kotlin-stdlib ktor-server-core postgresql flyway-core logback-classic; do \
+ && for jar in kotlin-stdlib ktor-server-core postgresql flyway-core logback-classic bcpkix-jdk18on angus-mail; do \
       ls /opt/server/lib/${jar}-*.jar >/dev/null 2>&1 \
         || { echo "MISSING ${jar}*.jar in server/build/install/server/lib"; exit 1; }; \
     done

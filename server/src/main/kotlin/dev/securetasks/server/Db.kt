@@ -3,6 +3,7 @@ package dev.securetasks.server
 import com.zaxxer.hikari.HikariConfig
 import com.zaxxer.hikari.HikariDataSource
 import org.flywaydb.core.Flyway
+import java.sql.Connection
 import javax.sql.DataSource
 
 object Db {
@@ -27,4 +28,17 @@ object Db {
 
     fun isUp(ds: DataSource): Boolean =
         runCatching { ds.connection.use { it.isValid(2) } }.getOrDefault(false)
+}
+
+/** Runs [block] in one transaction: commit if it returns, roll back if it throws. */
+fun <T> DataSource.tx(block: (Connection) -> T): T = connection.use { c ->
+    c.autoCommit = false
+    try {
+        val result = block(c)
+        c.commit()
+        result
+    } catch (e: Throwable) {
+        c.rollback()
+        throw e
+    }
 }

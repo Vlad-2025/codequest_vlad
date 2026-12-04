@@ -59,4 +59,6 @@ dependencies {
     implementation(libs.okhttp)
     implementation(libs.bouncycastle.pkix) // CSR building only, via the lightweight API
     implementation(libs.coroutines.android)
+    implementation(libs.sqlcipher)       // encrypted local database
+    implementation(libs.androidx.sqlite) // SupportSQLite API that SQLCipher implements
 }

@@ -12,12 +12,14 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -28,18 +30,27 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import dev.securetasks.app.account.AccountStore
+import dev.securetasks.app.account.Session
 import dev.securetasks.app.identity.DeviceIdentity
 import dev.securetasks.app.net.ApiClient
-import dev.securetasks.shared.Compatibility
+import dev.securetasks.app.storage.Vault
+import dev.securetasks.shared.EnrollFinishRequest
+import dev.securetasks.shared.EnrollStartRequest
 import dev.securetasks.shared.EnrollmentLink
+import dev.securetasks.shared.Protocol
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.text.DateFormat
 
-/** Milestone-1 developer screen: enroll, create key + CSR, import certificate, test the connection. */
+/**
+ * Milestone 2 screen. Shows one step at a time:
+ *   not connected -> create account (email code) -> sign in -> signed in
+ */
 @Composable
 fun ConnectionScreen(store: AccountStore, incomingLink: String?, onLinkHandled: () -> Unit) {
     val context = LocalContext.current
@@ -47,18 +58,25 @@ fun ConnectionScreen(store: AccountStore, incomingLink: String?, onLinkHandled: 
 
     var account by remember { mutableStateOf(store.load()) }
     var status by remember { mutableStateOf(DeviceStatus.read(context)) }
+    var signedIn by remember { mutableStateOf(Session.isActive) }
     var log by remember { mutableStateOf(listOf<String>()) }
     var busy by remember { mutableStateOf(false) }
 
     fun say(msg: String) { log = (listOf(msg) + log).take(30) }
-    fun refresh() { account = store.load(); status = DeviceStatus.read(context) }
+    fun refresh() {
+        account = store.load()
+        status = DeviceStatus.read(context)
+        signedIn = Session.isActive
+    }
 
-    /** Runs blocking Keystore / network work off the main thread and logs any failure. */
+    /** Runs Keystore / network work in the background; shows the result or the error. */
     fun task(label: String, block: suspend () -> String) {
         scope.launch {
             busy = true
             try {
                 say("✓ " + withContext(Dispatchers.IO) { block() })
+            } catch (e: ApiClient.ApiError) {
+                say("✗ $label: ${e.message}")
             } catch (e: Exception) {
                 say("✗ $label: ${e.javaClass.simpleName}: ${e.message}" + (e.cause?.let { " ← ${it.message}" } ?: ""))
             } finally {
@@ -72,7 +90,7 @@ fun ConnectionScreen(store: AccountStore, incomingLink: String?, onLinkHandled: 
         Modifier.fillMaxSize().safeDrawingPadding().verticalScroll(rememberScrollState()).padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        Text("SecureTasks · milestone 1", style = MaterialTheme.typography.titleLarge)
+        Text("SecureTasks", style = MaterialTheme.typography.titleLarge)
 
         if (incomingLink != null) {
             EnrollmentPrompt(
@@ -80,7 +98,7 @@ fun ConnectionScreen(store: AccountStore, incomingLink: String?, onLinkHandled: 
                 alreadyEnrolledWith = account?.serverUrl,
                 onAccept = { link ->
                     store.saveEnrollment(link)
-                    say("✓ Now trusting ${link.serverUrl} (CA ${link.fingerprintForHumans().take(19)}…)")
+                    say("✓ Now trusting ${link.serverUrl}")
                     onLinkHandled()
                     refresh()
                 },
@@ -88,73 +106,203 @@ fun ConnectionScreen(store: AccountStore, incomingLink: String?, onLinkHandled: 
             )
         }
 
-        StatusCard(status, account)
-
         val acct = account
-        if (acct == null) {
-            Text(
-                "Not enrolled. On the laptop run infra/scripts/install.sh and open the link it prints " +
-                    "(adb command or QR code).",
+        when {
+            acct == null -> Text(
+                "Not connected to a company server. On the laptop run infra/scripts/install.sh " +
+                    "and open the link it prints (adb command or QR code).",
             )
-        } else {
-            Button(
-                enabled = !busy && !status.hasSignedCert,
-                onClick = {
-                    task("Create key") {
-                        DeviceIdentity.createKeyIfMissing()
-                        val f = DeviceIdentity.writeCsr(context)
-                        "Key in ${DeviceIdentity.keyLocation()}. CSR written to ${f.absolutePath}. " +
-                            "On the laptop run: infra/scripts/sign-client.sh"
+
+            acct.email == null -> RegisterCard(
+                busy = busy,
+                onSendCode = { email, password, setupCode, onSent ->
+                    task("Send code") {
+                        val api = ApiClient(acct, store)
+                        val r = api.enrollStart(
+                            EnrollStartRequest(
+                                email = email,
+                                password = password,
+                                csrPem = DeviceIdentity.csrPem(),
+                                setupCode = setupCode.ifBlank { null },
+                            ),
+                        )
+                        onSent(r.enrollmentId)
+                        val what = if (r.mode == "reenroll") "Moving your account to this phone." else "Creating your account."
+                        "$what Code sent to $email (demo: open http://127.0.0.1:8025 on the laptop)."
                     }
                 },
-                modifier = Modifier.fillMaxWidth(),
-            ) { Text("1 · Create device key + CSR") }
-
-            Button(
-                enabled = !busy && status.hasKey && !status.hasSignedCert,
-                onClick = {
-                    task("Import") {
-                        val ca = DeviceIdentity.importSignedCertificate(context, acct.caPinSha256)
+                onConfirm = { enrollmentId, code, password ->
+                    task("Confirm") {
+                        val r = ApiClient(acct, store).enrollFinish(EnrollFinishRequest(enrollmentId, code))
+                        val ca = DeviceIdentity.installChainPem(r.certChainPem, acct.caPinSha256)
                         store.saveCaCert(ca)
-                        "Client certificate installed; company CA stored as the only trust anchor."
+                        store.saveUser(r.user)
+                        // New client: the certificate must be presented from the first byte.
+                        store.startSession(ApiClient(store.load()!!, store).login(password))
+                        "Phone registered and signed in as ${r.user.email} (${r.user.role})."
                     }
                 },
-                modifier = Modifier.fillMaxWidth(),
-            ) { Text("2 · Import signed certificate") }
+            )
 
-            Button(
-                enabled = !busy && status.hasSignedCert,
-                onClick = {
-                    task("Connection") {
-                        val p = ApiClient(acct, store).probe()
-                        val compat = when (p.compatibility) {
-                            Compatibility.OK -> "compatible"
-                            Compatibility.APP_TOO_OLD -> "APP TOO OLD: update the app"
-                            Compatibility.SERVER_TOO_OLD -> "SERVER TOO OLD: ask your admin to update"
+            !signedIn -> LoginCard(
+                email = acct.email ?: "",
+                busy = busy,
+                onLogin = { password ->
+                    task("Sign in") {
+                        val r = ApiClient(acct, store).login(password)
+                        store.startSession(r)
+                        "Signed in as ${r.user.email} (${r.user.role})."
+                    }
+                },
+            )
+
+            else -> HomeCard(
+                email = Session.user?.email ?: acct.email ?: "",
+                role = Session.user?.role ?: acct.role ?: "?",
+                busy = busy,
+                onCheck = {
+                    task("Check") {
+                        val api = ApiClient(acct, store)
+                        val me = try {
+                            api.me(Session.token ?: error("Not signed in"))
+                        } catch (e: ApiClient.ApiError) {
+                            if (e.httpStatus == 401) store.endSession() // expired or ended on the server
+                            throw e
                         }
-                        "${p.tlsVersion} ${p.cipherSuite} · API v${p.health.apiVersion} ($compat) · " +
-                            "db ${p.health.database} · admin claimed: ${p.health.adminClaimed} · " +
-                            "server sees cert ${p.whoAmI.clientCertSha256.take(16)}…"
+                        val hs = api.lastHandshake
+                        "Server confirms: ${me.email} (${me.role}) over ${hs?.tlsVersion?.javaName} " +
+                            "${hs?.cipherSuite?.javaName}, session tied to this phone's certificate."
                     }
                 },
-                modifier = Modifier.fillMaxWidth(),
-            ) { Text("3 · Test connection") }
+                onSignOut = {
+                    task("Sign out") {
+                        Session.token?.let { runCatching { ApiClient(acct, store).logout(it) } }
+                        store.endSession()
+                        "Signed out."
+                    }
+                },
+            )
+        }
 
+        if (acct != null) {
             OutlinedButton(
                 enabled = !busy,
                 onClick = {
                     task("Forget") {
                         DeviceIdentity.deleteKey()
                         store.clear()
-                        "Forgot the server and destroyed the device key."
+                        "Forgot the server, destroyed this phone's keys and its encrypted database."
                     }
                 },
                 modifier = Modifier.fillMaxWidth(),
             ) { Text("Forget server") }
         }
 
+        StatusCard(status, account)
+
         HorizontalDivider()
         log.forEach { Text(it, fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.bodySmall) }
+    }
+}
+
+// ------------------------------------------------------------------- cards
+
+@Composable
+private fun RegisterCard(
+    busy: Boolean,
+    onSendCode: (email: String, password: String, setupCode: String, onSent: (String) -> Unit) -> Unit,
+    onConfirm: (enrollmentId: String, code: String, password: String) -> Unit,
+) {
+    var email by remember { mutableStateOf("") }
+    var password by remember { mutableStateOf("") }
+    var setupCode by remember { mutableStateOf("") }
+    var enrollmentId by remember { mutableStateOf<String?>(null) }
+    var code by remember { mutableStateOf("") }
+
+    Card(Modifier.fillMaxWidth()) {
+        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text("Create account / use your account on this phone", style = MaterialTheme.typography.titleMedium)
+            OutlinedTextField(
+                value = email, onValueChange = { email = it }, label = { Text("Email") },
+                singleLine = true, enabled = enrollmentId == null,
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email),
+                modifier = Modifier.fillMaxWidth(),
+            )
+            OutlinedTextField(
+                value = password, onValueChange = { password = it },
+                label = { Text("Password (min ${Protocol.MIN_PASSWORD_LENGTH} characters)") },
+                singleLine = true, enabled = enrollmentId == null,
+                visualTransformation = PasswordVisualTransformation(),
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                modifier = Modifier.fillMaxWidth(),
+            )
+            OutlinedTextField(
+                value = setupCode, onValueChange = { setupCode = it },
+                label = { Text("Setup code (first admin only)") },
+                singleLine = true, enabled = enrollmentId == null,
+                modifier = Modifier.fillMaxWidth(),
+            )
+            if (enrollmentId == null) {
+                Button(
+                    enabled = !busy && email.isNotBlank() && password.length >= Protocol.MIN_PASSWORD_LENGTH,
+                    onClick = { onSendCode(email.trim(), password, setupCode.trim()) { enrollmentId = it } },
+                    modifier = Modifier.fillMaxWidth(),
+                ) { Text("Send verification code") }
+            } else {
+                OutlinedTextField(
+                    value = code, onValueChange = { code = it.filter(Char::isDigit).take(6) },
+                    label = { Text("6-digit code from the email") },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(
+                        enabled = !busy && code.length == 6,
+                        onClick = { onConfirm(enrollmentId!!, code, password) },
+                    ) { Text("Confirm") }
+                    OutlinedButton(enabled = !busy, onClick = { enrollmentId = null; code = "" }) { Text("Start over") }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun LoginCard(email: String, busy: Boolean, onLogin: (String) -> Unit) {
+    var password by remember { mutableStateOf("") }
+    Card(Modifier.fillMaxWidth()) {
+        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text("Sign in", style = MaterialTheme.typography.titleMedium)
+            Text(email)
+            OutlinedTextField(
+                value = password, onValueChange = { password = it }, label = { Text("Password") },
+                singleLine = true,
+                visualTransformation = PasswordVisualTransformation(),
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                modifier = Modifier.fillMaxWidth(),
+            )
+            Button(
+                enabled = !busy && password.isNotEmpty(),
+                onClick = { onLogin(password); password = "" },
+                modifier = Modifier.fillMaxWidth(),
+            ) { Text("Sign in") }
+        }
+    }
+}
+
+@Composable
+private fun HomeCard(email: String, role: String, busy: Boolean, onCheck: () -> Unit, onSignOut: () -> Unit) {
+    Card(Modifier.fillMaxWidth()) {
+        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text("Signed in", style = MaterialTheme.typography.titleMedium)
+            Text("$email · $role")
+            Text("Tasks arrive in milestone 4.", style = MaterialTheme.typography.bodySmall)
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Button(enabled = !busy, onClick = onCheck) { Text("Check session") }
+                OutlinedButton(enabled = !busy, onClick = onSignOut) { Text("Sign out") }
+            }
+        }
     }
 }
 
@@ -170,9 +318,9 @@ private fun EnrollmentPrompt(
         Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             val link = parsed.getOrNull()
             when {
-                link == null -> Text("Rejected enrollment link: ${parsed.exceptionOrNull()?.message}")
+                link == null -> Text("Rejected link: ${parsed.exceptionOrNull()?.message}")
                 alreadyEnrolledWith != null -> Text(
-                    "This phone is already enrolled with $alreadyEnrolledWith. " +
+                    "This phone is already connected to $alreadyEnrolledWith. " +
                         "Use \"Forget server\" first; links never silently replace a trusted server.",
                 )
                 else -> {
@@ -196,10 +344,12 @@ private fun EnrollmentPrompt(
 private fun StatusCard(s: DeviceStatus, account: AccountStore.Account?) {
     Card(Modifier.fillMaxWidth()) {
         Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text("Security status", style = MaterialTheme.typography.titleSmall)
             Text("Server: ${account?.serverUrl ?: "—"}")
-            Text("CA certificate stored: ${if (account?.caCert != null) "yes" else "no"}")
-            Text("Device key: ${s.keyLocation ?: "none"}")
-            Text("Client certificate: ${s.certSummary ?: "not installed"}")
+            Text("Account: ${account?.email?.let { "$it (${account.role})" } ?: "—"}")
+            Text("Phone key: ${s.keyLocation ?: "none yet"}")
+            Text("Phone certificate: ${s.certSummary ?: "none yet"}")
+            Text("Local database: encrypted (SQLCipher), key in ${Vault.keyLocation ?: "—"}, only while unlocked")
             Text("StrongBox on this phone: ${if (s.strongBox) "available" else "not available"}")
             Text("USB debugging: ${if (s.adbEnabled) "ON (fine for development)" else "off"}")
             Text("Security patch: ${s.patch}")
@@ -208,9 +358,7 @@ private fun StatusCard(s: DeviceStatus, account: AccountStore.Account?) {
 }
 
 private data class DeviceStatus(
-    val hasKey: Boolean,
     val keyLocation: String?,
-    val hasSignedCert: Boolean,
     val certSummary: String?,
     val strongBox: Boolean,
     val adbEnabled: Boolean,
@@ -218,12 +366,9 @@ private data class DeviceStatus(
 ) {
     companion object {
         fun read(context: Context): DeviceStatus {
-            val chain = runCatching { DeviceIdentity.signedChain() }.getOrNull()
-            val leaf = chain?.firstOrNull()
+            val leaf = runCatching { DeviceIdentity.signedChain() }.getOrNull()?.firstOrNull()
             return DeviceStatus(
-                hasKey = runCatching { DeviceIdentity.hasKey() }.getOrDefault(false),
                 keyLocation = runCatching { DeviceIdentity.keyLocation() }.getOrNull(),
-                hasSignedCert = chain != null,
                 certSummary = leaf?.let {
                     "${it.subjectX500Principal.name}, expires " +
                         DateFormat.getDateInstance(DateFormat.MEDIUM).format(it.notAfter)

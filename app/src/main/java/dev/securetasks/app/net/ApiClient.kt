@@ -2,19 +2,28 @@ package dev.securetasks.app.net
 
 import dev.securetasks.app.account.AccountStore
 import dev.securetasks.app.identity.DeviceIdentity
-import dev.securetasks.shared.Compatibility
+import dev.securetasks.shared.EnrollFinishRequest
+import dev.securetasks.shared.EnrollFinishResponse
+import dev.securetasks.shared.EnrollStartRequest
+import dev.securetasks.shared.EnrollStartResponse
+import dev.securetasks.shared.ErrorResponse
 import dev.securetasks.shared.HealthResponse
+import dev.securetasks.shared.LoginRequest
+import dev.securetasks.shared.LoginResponse
+import dev.securetasks.shared.OkResponse
 import dev.securetasks.shared.Protocol
+import dev.securetasks.shared.UserDto
 import dev.securetasks.shared.WhoAmIResponse
-import dev.securetasks.shared.checkCompatibility
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import okhttp3.CertificatePinner
 import okhttp3.ConnectionSpec
 import okhttp3.Handshake
+import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.TlsVersion
 import java.io.IOException
 import java.net.URI
@@ -23,17 +32,24 @@ import java.util.concurrent.TimeUnit
 import javax.net.ssl.SSLContext
 
 /**
- * One OkHttp client per account. Three independent locks on the door:
+ * Talks to one company server. Three independent locks on the door:
  *  1. TLS 1.3 only (ConnectionSpec),
  *  2. our trust manager accepts only the pinned company CA,
  *  3. OkHttp's CertificatePinner checks the same pin again on the verified chain.
- * Plus mutual TLS: the Keystore client certificate is presented on every connection.
+ * Plus mutual TLS: once the phone has its certificate, it's presented on every connection.
+ *
+ * Create a NEW ApiClient after installing a certificate: an existing client may reuse a
+ * connection that was opened without one.
  */
 class ApiClient(account: AccountStore.Account, store: AccountStore) {
 
+    /** Error from the server, with a sentence that can be shown to the user. */
+    class ApiError(val code: String, message: String, val httpStatus: Int) : IOException(message)
+
     private val baseUrl = account.serverUrl.trimEnd('/')
     private val host = URI(baseUrl).host
-    private val json = Json { ignoreUnknownKeys = true }
+    private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
+    private val jsonType = "application/json".toMediaType()
 
     private val trustManager = PinnedCaTrustManager(
         pinSha256 = account.caPinSha256,
@@ -56,36 +72,56 @@ class ApiClient(account: AccountStore.Account, store: AccountStore) {
             .connectionSpecs(listOf(tls13Only))
             .certificatePinner(pinner)
             .connectTimeout(5, TimeUnit.SECONDS)
-            .callTimeout(15, TimeUnit.SECONDS)
+            .callTimeout(20, TimeUnit.SECONDS) // registration sends an email; allow a little time
             .retryOnConnectionFailure(false)
             .build()
     }
 
-    class Probe(
-        val tlsVersion: String,
-        val cipherSuite: String,
-        val health: HealthResponse,
-        val compatibility: Compatibility,
-        val whoAmI: WhoAmIResponse,
-    )
+    @Volatile
+    var lastHandshake: Handshake? = null
+        private set
 
-    suspend fun probe(): Probe = withContext(Dispatchers.IO) {
-        val (health, handshake) = get<HealthResponse>("/health")
-        val (who, _) = get<WhoAmIResponse>("/whoami")
-        Probe(
-            tlsVersion = handshake?.tlsVersion?.javaName ?: "?",
-            cipherSuite = handshake?.cipherSuite?.javaName ?: "?",
-            health = health,
-            compatibility = checkCompatibility(health),
-            whoAmI = who,
-        )
-    }
+    // ---------------------------------------------------------------- endpoints
 
-    private inline fun <reified T> get(path: String): Pair<T, Handshake?> {
-        val request = Request.Builder().url(baseUrl + Protocol.API_PREFIX + path).build()
-        client.newCall(request).execute().use { response ->
-            if (!response.isSuccessful) throw IOException("HTTP ${response.code} for $path")
-            return json.decodeFromString<T>(response.body.string()) to response.handshake
+    suspend fun health(): HealthResponse = get("/health")
+
+    suspend fun whoAmI(): WhoAmIResponse = get("/whoami")
+
+    suspend fun enrollStart(req: EnrollStartRequest): EnrollStartResponse = post("/enroll/start", req)
+
+    suspend fun enrollFinish(req: EnrollFinishRequest): EnrollFinishResponse = post("/enroll/finish", req)
+
+    suspend fun login(password: String): LoginResponse = post("/auth/login", LoginRequest(password))
+
+    suspend fun me(token: String): UserDto = get("/me", token)
+
+    suspend fun logout(token: String): OkResponse = post("/auth/logout", OkResponse(), token)
+
+    // ---------------------------------------------------------------- plumbing
+
+    private suspend inline fun <reified T> get(path: String, token: String? = null): T =
+        exchange(path, null, token)
+
+    private suspend inline fun <reified B, reified T> post(path: String, body: B, token: String? = null): T =
+        exchange(path, json.encodeToString(body), token)
+
+    private suspend inline fun <reified T> exchange(path: String, jsonBody: String?, token: String?): T =
+        withContext(Dispatchers.IO) {
+            val builder = Request.Builder().url(baseUrl + Protocol.API_PREFIX + path)
+            if (jsonBody != null) builder.post(jsonBody.toRequestBody(jsonType))
+            if (token != null) builder.header("Authorization", "Bearer $token")
+            client.newCall(builder.build()).execute().use { response ->
+                lastHandshake = response.handshake
+                val text = response.body.string()
+                if (!response.isSuccessful) {
+                    val err = runCatching { json.decodeFromString<ErrorResponse>(text) }.getOrNull()
+                    throw ApiError(
+                        code = err?.error ?: "http_${response.code}",
+                        message = err?.message?.takeIf { it.isNotBlank() } ?: "Server answered HTTP ${response.code}",
+                        httpStatus = response.code,
+                    )
+                }
+                json.decodeFromString<T>(text)
+            }
         }
-    }
 }

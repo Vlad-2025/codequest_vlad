@@ -101,9 +101,9 @@ if [[ ! -f "$SECRETS/db_password" ]]; then
 fi
 # The file is mounted into containers whose users differ from yours, so it must be readable
 # there; the 700 secrets/ folder is what keeps other laptop users out.
-chmod 644 "$SECRETS/db_password"
+chmod 644 "$SECRETS/db_password" "$TLS/ca.key"
 chmod 644 "$TLS/ca.crt" "$TLS/server-chain.crt"
-chmod 600 "$TLS/server.key" "$TLS/ca.key" "$TLS/test-client.key"
+chmod 600 "$TLS/server.key" "$TLS/test-client.key"
 
 # ------------------------------------------- pin + enrollment link
 PIN_B64=$(openssl x509 -in "$TLS/ca.crt" -pubkey -noout | openssl pkey -pubin -outform DER \

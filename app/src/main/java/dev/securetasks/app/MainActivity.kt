@@ -19,7 +19,10 @@ class MainActivity : ComponentActivity() {
         if (savedInstanceState == null) incomingLink.value = intent?.dataString
         addOnNewIntentListener { incomingLink.value = it.dataString }
 
+        // Opens the encrypted database (and moves old plain settings into it, once).
         val store = AccountStore(applicationContext)
+        store.restoreSession()
+
         setContent {
             MaterialTheme {
                 Surface {

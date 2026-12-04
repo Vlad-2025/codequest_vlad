@@ -32,6 +32,8 @@ dependencies {
     implementation(libs.hikari)
     implementation(libs.postgresql)
     implementation(libs.flyway.core)
+    implementation(libs.bouncycastle.pkix) // signs device certificates, Argon2id password hashing
+    implementation(libs.angus.mail)        // SMTP: verification codes (Mailpit in the demo)
     runtimeOnly(libs.flyway.postgresql)
     runtimeOnly(libs.logback)
 }

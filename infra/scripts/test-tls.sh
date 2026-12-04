@@ -27,8 +27,22 @@ who=$(curl -sS -m 10 "${CA[@]}" "${CLIENT[@]}" "$URL/api/v1/whoami" 2>&1)
 who2=$(curl -sS -m 10 "${CA[@]}" "${CLIENT[@]}" -H "X-Client-Cert-Sha256: deadbeef" "$URL/api/v1/whoami" 2>&1)
 [[ "$who2" == *"$want"* && "$who2" != *deadbeef* ]] && pass "forged X-Client-Cert-Sha256 ignored" || bad "forged header: $who2"
 
-# 4. No client cert -> refused
-if curl -s -m 10 -o /dev/null "${CA[@]}" "$URL/api/v1/health"; then bad "request WITHOUT client cert succeeded"; else pass "no client cert -> refused"; fi
+# 4. No client cert: open routes work (new phones must be able to register), identity routes refuse
+code=$(curl -s -m 10 -o /dev/null -w '%{http_code}' "${CA[@]}" "$URL/api/v1/health")
+[[ "$code" == 200 ]] && pass "no client cert -> /health still open (needed to register)" || bad "no client cert /health: HTTP $code"
+code=$(curl -s -m 10 -o /dev/null -w '%{http_code}' "${CA[@]}" "$URL/api/v1/whoami")
+[[ "$code" == 401 ]] && pass "no client cert -> /whoami refused (401)" || bad "no client cert /whoami: HTTP $code"
+code=$(curl -s -m 10 -o /dev/null -w '%{http_code}' "${CA[@]}" -H "X-Client-Cert-Sha256: $want" "$URL/api/v1/whoami")
+[[ "$code" == 401 ]] && pass "no client cert + forged header -> still 401" || bad "forged header without cert: HTTP $code"
+code=$(curl -s -m 10 -o /dev/null -w '%{http_code}' "${CA[@]}" "$URL/api/v1/me")
+[[ "$code" == 401 ]] && pass "no session -> /me refused (401)" || bad "/me without session: HTTP $code"
+
+# 4b. A certificate from ANOTHER CA is rejected during the TLS handshake
+tmp=$(mktemp -d)
+openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -subj "/CN=intruder" -days 1 \
+  -keyout "$tmp/k" -out "$tmp/c" >/dev/null 2>&1
+if curl -s -m 10 -o /dev/null "${CA[@]}" --cert "$tmp/c" --key "$tmp/k" "$URL/api/v1/health"; then bad "foreign client cert accepted"; else pass "client cert from another CA -> refused"; fi
+rm -rf "$tmp"
 
 # 5. TLS 1.2 -> refused
 if curl -s -m 10 -o /dev/null --tls-max 1.2 "${CA[@]}" "${CLIENT[@]}" "$URL/api/v1/health"; then bad "TLS 1.2 accepted"; else pass "TLS 1.2 -> refused"; fi

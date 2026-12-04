@@ -1,19 +1,28 @@
 package dev.securetasks.server
 
+import dev.securetasks.shared.EnrollFinishRequest
+import dev.securetasks.shared.EnrollStartRequest
 import dev.securetasks.shared.ErrorResponse
 import dev.securetasks.shared.HealthResponse
+import dev.securetasks.shared.LoginRequest
+import dev.securetasks.shared.OkResponse
 import dev.securetasks.shared.Protocol
 import dev.securetasks.shared.WhoAmIResponse
+import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpStatusCode
 import io.ktor.serialization.kotlinx.json.json
 import io.ktor.server.application.Application
+import io.ktor.server.application.ApplicationCall
 import io.ktor.server.application.createApplicationPlugin
 import io.ktor.server.application.install
+import io.ktor.server.plugins.BadRequestException
 import io.ktor.server.plugins.calllogging.CallLogging
 import io.ktor.server.plugins.contentnegotiation.ContentNegotiation
 import io.ktor.server.plugins.statuspages.StatusPages
+import io.ktor.server.request.receive
 import io.ktor.server.response.respond
 import io.ktor.server.routing.get
+import io.ktor.server.routing.post
 import io.ktor.server.routing.route
 import io.ktor.server.routing.routing
 import kotlinx.coroutines.Dispatchers
@@ -31,20 +40,50 @@ private val ApiVersionHeader = createApplicationPlugin("ApiVersionHeader") {
     }
 }
 
-fun Application.module(ds: DataSource) {
-    install(ContentNegotiation) { json(Json { encodeDefaults = true }) }
-    install(CallLogging) // method, path, status only: no headers or bodies in logs
+/** A real SHA-256 fingerprint: exactly 64 lower-case hex characters. */
+private val FINGERPRINT = Regex("^[0-9a-f]{64}$")
+
+/** SHA-256 of zero bytes: what Caddy sends when the connection has NO client certificate. */
+private const val SHA256_OF_NOTHING = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+
+/**
+ * Fingerprint of the client certificate Caddy verified on this connection, or null if none.
+ * Trustworthy only because the API has no published port: Caddy is the sole entry point and
+ * overwrites this header on every request. Without a certificate Caddy sends either its
+ * placeholder text or the hash of nothing, so both count as "no certificate".
+ */
+private fun ApplicationCall.clientCert(): String? =
+    request.headers[Protocol.HEADER_CLIENT_CERT_SHA256]?.trim()?.lowercase()
+        ?.takeIf { FINGERPRINT.matches(it) && it != SHA256_OF_NOTHING }
+
+private fun ApplicationCall.bearerToken(): String? =
+    request.headers[HttpHeaders.Authorization]
+        ?.takeIf { it.startsWith("Bearer ") }
+        ?.removePrefix("Bearer ")?.trim()?.takeIf { it.isNotEmpty() }
+
+fun Application.module(ds: DataSource, accounts: Accounts) {
+    install(ContentNegotiation) { json(Json { encodeDefaults = true; ignoreUnknownKeys = true }) }
+    install(CallLogging) // method, path, status only: no headers or bodies (passwords, codes) in logs
     install(ApiVersionHeader)
     install(StatusPages) {
+        exception<ApiException> { call, e ->
+            call.respond(e.status, ErrorResponse(e.code, e.message))
+        }
+        exception<BadRequestException> { call, _ ->
+            call.respond(HttpStatusCode.BadRequest, ErrorResponse("bad_request", "The request was malformed."))
+        }
         exception<Throwable> { call, cause ->
             log.error("Unhandled error", cause)
             // Never leak stack traces or internal messages to clients.
-            call.respond(HttpStatusCode.InternalServerError, ErrorResponse("internal_error"))
+            call.respond(HttpStatusCode.InternalServerError, ErrorResponse("internal_error", "Server error."))
         }
     }
 
     routing {
         route(Protocol.API_PREFIX) {
+
+            // ---- open to phones without a certificate yet (TLS 1.3 still required by Caddy)
+
             get("/health") {
                 val (dbUp, claimed) = withContext(Dispatchers.IO) {
                     val up = Db.isUp(ds)
@@ -62,21 +101,47 @@ fun Application.module(ds: DataSource) {
                 )
             }
 
-            // Shows which client certificate Caddy verified for this request.
-            // Safe only because the API has no published port: Caddy is the sole entry point
-            // and overwrites these headers on every request.
+            post("/enroll/start") {
+                val req = call.receive<EnrollStartRequest>()
+                call.respond(withContext(Dispatchers.IO) { accounts.start(req) })
+            }
+
+            post("/enroll/finish") {
+                val req = call.receive<EnrollFinishRequest>()
+                call.respond(withContext(Dispatchers.IO) { accounts.finish(req) })
+            }
+
+            // ---- need this phone's certificate
+
             get("/whoami") {
-                val fp = call.request.headers[Protocol.HEADER_CLIENT_CERT_SHA256]
-                if (fp.isNullOrBlank()) {
-                    call.respond(HttpStatusCode.Unauthorized, ErrorResponse("no_client_certificate"))
-                    return@get
-                }
+                val fp = call.clientCert()
+                    ?: throw ApiException.unauthorized("no_client_certificate", "No client certificate on this connection.")
                 call.respond(
                     WhoAmIResponse(
-                        clientCertSha256 = fp.lowercase(),
+                        clientCertSha256 = fp,
                         clientCertSubject = call.request.headers[Protocol.HEADER_CLIENT_CERT_SUBJECT].orEmpty(),
                     ),
                 )
+            }
+
+            post("/auth/login") {
+                val req = call.receive<LoginRequest>()
+                val fp = call.clientCert()
+                call.respond(withContext(Dispatchers.IO) { accounts.login(fp, req.password) })
+            }
+
+            // ---- need certificate + session token (and they must belong together)
+
+            get("/me") {
+                val fp = call.clientCert()
+                val token = call.bearerToken()
+                call.respond(withContext(Dispatchers.IO) { accounts.sessionUser(fp, token) })
+            }
+
+            post("/auth/logout") {
+                val token = call.bearerToken()
+                withContext(Dispatchers.IO) { accounts.logout(token) }
+                call.respond(OkResponse())
             }
         }
     }

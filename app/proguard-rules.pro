@@ -8,5 +8,8 @@
 -dontwarn javax.naming.**
 -dontwarn org.bouncycastle.jsse.**
 
-# Paste SecProbe's keep rules (SQLCipher JNI, Bouncy Castle MLS reflection) here when those
-# libraries arrive in milestones 2 and 6.
+# SQLCipher's native code calls back into these Java classes by name (SecProbe lesson).
+-keep class net.zetetic.database.** { *; }
+-dontwarn net.zetetic.database.**
+
+# Bouncy Castle MLS reflection rules arrive with milestone 6.
