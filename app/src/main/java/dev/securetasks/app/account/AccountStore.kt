@@ -2,6 +2,7 @@ package dev.securetasks.app.account
 
 import android.content.Context
 import dev.securetasks.app.identity.DeviceIdentity
+import dev.securetasks.app.identity.SigningKey
 import dev.securetasks.app.storage.Vault
 import dev.securetasks.shared.EnrollmentLink
 import dev.securetasks.shared.LoginResponse
@@ -24,11 +25,14 @@ class AccountStore(context: Context, val accountId: String) {
         /** Set once this account is registered on the server. */
         val email: String?,
         val role: String?,
+        /** From the invite link this account was added with; sent once when registering. */
+        val inviteToken: String?,
     )
 
     private val app = context.applicationContext
     private val vault = Vault.of(accountId)
     val identity = DeviceIdentity(accountId)
+    val signingKey = SigningKey(accountId)
 
     /** Where this account's database key lives, for the status screen. */
     val databaseKeyLocation: String? get() = vault.keyLocation
@@ -40,7 +44,7 @@ class AccountStore(context: Context, val accountId: String) {
     private fun db() = vault.db(app)
 
     fun load(): Account? {
-        db().query("SELECT server_url, ca_pin, ca_cert, email, role FROM account WHERE id = 1").use { c ->
+        db().query("SELECT server_url, ca_pin, ca_cert, email, role, invite_token FROM account WHERE id = 1").use { c ->
             if (!c.moveToFirst()) return null
             val ca = if (c.isNull(2)) null else CertificateFactory.getInstance("X.509")
                 .generateCertificate(ByteArrayInputStream(c.getBlob(2))) as X509Certificate
@@ -50,6 +54,7 @@ class AccountStore(context: Context, val accountId: String) {
                 caCert = ca,
                 email = if (c.isNull(3)) null else c.getString(3),
                 role = if (c.isNull(4)) null else c.getString(4),
+                inviteToken = if (c.isNull(5)) null else c.getString(5),
             )
         }
     }
@@ -58,7 +63,10 @@ class AccountStore(context: Context, val accountId: String) {
         val db = db()
         db.execSQL("DELETE FROM session")
         db.execSQL("DELETE FROM account")
-        db.execSQL("INSERT INTO account (id, server_url, ca_pin) VALUES (1, ?, ?)", arrayOf<Any?>(link.serverUrl, link.caSpkiSha256))
+        db.execSQL(
+            "INSERT INTO account (id, server_url, ca_pin, invite_token) VALUES (1, ?, ?, ?)",
+            arrayOf<Any?>(link.serverUrl, link.caSpkiSha256, link.inviteToken),
+        )
     }
 
     fun saveCaCert(cert: X509Certificate) {
@@ -66,7 +74,18 @@ class AccountStore(context: Context, val accountId: String) {
     }
 
     fun saveUser(user: UserDto) {
-        db().execSQL("UPDATE account SET email = ?, role = ? WHERE id = 1", arrayOf<Any?>(user.email, user.role))
+        // The invite token has done its job once the account exists.
+        db().execSQL("UPDATE account SET email = ?, role = ?, invite_token = NULL WHERE id = 1", arrayOf<Any?>(user.email, user.role))
+    }
+
+    // ------------------------------------------------------------------ trust decisions
+
+    /** SHA-256 of the admin's signing key, remembered the first time this phone saw it. */
+    fun trustedAdminKey(): String? =
+        db().query("SELECT value FROM trust WHERE name = 'admin_key_sha256'").use { c -> if (c.moveToFirst()) c.getString(0) else null }
+
+    fun rememberAdminKey(sha256Hex: String) {
+        db().execSQL("INSERT OR IGNORE INTO trust (name, value) VALUES ('admin_key_sha256', ?)", arrayOf<Any?>(sha256Hex))
     }
 
     // ------------------------------------------------------------------ session
@@ -103,6 +122,7 @@ class AccountStore(context: Context, val accountId: String) {
     fun destroy() {
         Session.clear()
         identity.deleteKey()
+        signingKey.delete()
         vault.wipe(app)
     }
 

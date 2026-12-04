@@ -1,5 +1,6 @@
 package dev.securetasks.server
 
+import dev.securetasks.shared.CertifyRequest
 import dev.securetasks.shared.CreateInviteRequest
 import dev.securetasks.shared.EnrollFinishRequest
 import dev.securetasks.shared.EnrollStartRequest
@@ -8,6 +9,7 @@ import dev.securetasks.shared.HealthResponse
 import dev.securetasks.shared.LoginRequest
 import dev.securetasks.shared.OkResponse
 import dev.securetasks.shared.Protocol
+import dev.securetasks.shared.RegisterIdentityRequest
 import dev.securetasks.shared.UserDto
 import dev.securetasks.shared.WhoAmIResponse
 import io.ktor.http.HttpHeaders
@@ -63,7 +65,7 @@ private fun ApplicationCall.bearerToken(): String? =
         ?.takeIf { it.startsWith("Bearer ") }
         ?.removePrefix("Bearer ")?.trim()?.takeIf { it.isNotEmpty() }
 
-fun Application.module(ds: DataSource, accounts: Accounts, org: Org) {
+fun Application.module(ds: DataSource, accounts: Accounts, org: Org, memberships: Memberships) {
 
     /** The signed-in user: valid session token AND the certificate it was issued to. */
     suspend fun ApplicationCall.user(): UserDto {
@@ -174,6 +176,25 @@ fun Application.module(ds: DataSource, accounts: Accounts, org: Org) {
             get("/org") {
                 val me = call.user()
                 call.respond(withContext(Dispatchers.IO) { org.org(me) })
+            }
+
+            // ---- signing keys and signed approvals (milestone 3b)
+
+            post("/identity") {
+                val me = call.user()
+                val req = call.receive<RegisterIdentityRequest>()
+                call.respond(withContext(Dispatchers.IO) { memberships.registerIdentity(me, req) })
+            }
+
+            get("/approvals") {
+                val me = call.user()
+                call.respond(withContext(Dispatchers.IO) { memberships.waitingForMe(me) })
+            }
+
+            post("/approvals") {
+                val me = call.user()
+                val req = call.receive<CertifyRequest>()
+                call.respond(withContext(Dispatchers.IO) { memberships.certify(me, req) })
             }
 
             post("/auth/logout") {

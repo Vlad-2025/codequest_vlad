@@ -23,11 +23,24 @@ Self-hosted, end-to-end-secured task manager: one server per company, Android cl
   - Accept / decline in the app. Accepting creates the relation; loops in the hierarchy are refused.
   - "People" shows everyone and how they relate to you.
 
-- **Account switcher (this step):** several accounts on one phone, for testing and the demo.
+- **Account switcher (done):** several accounts on one phone, for testing and the demo.
   - Each account has its own TLS key, certificate, encrypted database and session.
   - Coloured account bar at the top; a coloured stripe shows the active account on the mirror.
   - Opening an enrollment or invite link ADDS an account; it never replaces one.
   - "Remove this account from the phone" destroys that account's keys and database.
+
+- **Milestone 3b (this step):** signed memberships.
+  - Registering through an invite link accepts that invite automatically.
+  - Every account gets a personal **signing key** (StrongBox if available; fingerprint for every use).
+  - Newcomers are **pending** until the person who invited them (or the admin) approves them:
+    compare the **safety code**, then **Approve with fingerprint**. The phone signs
+    "<approver> confirms <newcomer> uses key <hash>". Pending people can't invite anyone.
+  - Every phone checks every approval signature up to the admin's key, which it remembers the first
+    time it sees it. People show ✓ verified, ⏳ waiting, or ⚠ not proven.
+  - Demo attack: `docker compose exec db psql -U securetasks -c "update users set membership='certified' where email='<pending person>'"`
+    then Refresh: the server now says "certified", every phone still shows ⚠ (no valid signature).
+  - Moving the admin account to another phone/slot creates a new admin key: phones that saw the old one
+    show "admin key CHANGED" (production path: an admin key rotation ceremony).
 
 ## Layout
 ```
@@ -56,13 +69,15 @@ Install/update the app: Android Studio **Run ▶**, or
 3. Code: open http://127.0.0.1:8025 on the laptop -> type it in the app -> **Confirm**
 4. You're signed in as **admin**. **Check session** proves the token + certificate pairing.
 
-## Try the invite flow
+## Try the invite + approval flow
 1. As admin: **Send invite** to `someone@mail.com`, "Reports to me". The email is in Mailpit.
-2. Open the link from the email on the phone (copy it from Mailpit):
+2. Open the link from the email on the phone:
    `adb shell "am start -a android.intent.action.VIEW -d '<link>'"` -> **Trust and add account**.
-3. In the new (coloured) account: create `someone@mail.com` (no setup code) -> code from Mailpit.
-4. **Invites for you** -> **Accept**. "People" shows the admin as *your manager*.
-5. Tap the admin in the account bar: "People" shows someone@mail.com *reports to you*.
+3. In the new account: create `someone@mail.com` (no setup code) -> code from Mailpit.
+   The invite is accepted automatically; "Your membership" shows ⏳ and a safety code.
+4. Switch to the admin in the account bar -> **Waiting for your approval** shows someone@mail.com with
+   the same safety code -> **Approve with fingerprint**.
+5. Switch back: ✓ Approved: admin. Both accounts see each other as verified.
 
 ## Useful
 - Logs: `cd infra && docker compose logs -f api caddy`

@@ -1,6 +1,8 @@
 package dev.securetasks.app.net
 
 import dev.securetasks.app.account.AccountStore
+import dev.securetasks.shared.ApprovalsResponse
+import dev.securetasks.shared.CertifyRequest
 import dev.securetasks.shared.CreateInviteRequest
 import dev.securetasks.shared.EnrollFinishRequest
 import dev.securetasks.shared.EnrollFinishResponse
@@ -15,6 +17,7 @@ import dev.securetasks.shared.LoginResponse
 import dev.securetasks.shared.OkResponse
 import dev.securetasks.shared.OrgResponse
 import dev.securetasks.shared.Protocol
+import dev.securetasks.shared.RegisterIdentityRequest
 import dev.securetasks.shared.UserDto
 import dev.securetasks.shared.WhoAmIResponse
 import kotlinx.coroutines.Dispatchers
@@ -109,6 +112,13 @@ class ApiClient(account: AccountStore.Account, store: AccountStore) {
         post("/invites/$inviteId/" + (if (accept) "accept" else "decline"), OkResponse(), token)
 
     suspend fun org(token: String): OrgResponse = get("/org", token)
+
+    suspend fun registerIdentity(token: String, publicKeyBase64: String): OkResponse =
+        post("/identity", RegisterIdentityRequest(publicKeyBase64), token)
+
+    suspend fun approvals(token: String): ApprovalsResponse = get("/approvals", token)
+
+    suspend fun approve(token: String, req: CertifyRequest): OkResponse = post("/approvals", req, token)
 
     // ---------------------------------------------------------------- plumbing
 

@@ -20,41 +20,148 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
+import dev.securetasks.app.account.AccountStore
+import dev.securetasks.app.account.Session
 import dev.securetasks.app.net.ApiClient
+import dev.securetasks.shared.ApprovalRequestDto
+import dev.securetasks.shared.CertifyRequest
 import dev.securetasks.shared.InvitesResponse
+import dev.securetasks.shared.Membership
 import dev.securetasks.shared.PersonDto
 import dev.securetasks.shared.Relationship
 import java.text.DateFormat
 import java.util.Date
 
+private val Good = Color(0xFF2E7D32)
+private val Wait = Color(0xFF8D6E00)
+private val Bad = Color(0xFFC62828)
+
 /**
- * Organisation screen parts: invite someone, answer invites, see who manages whom.
+ * Organisation screen parts: my membership, approvals waiting for me, invites, and people.
  *
- * @param api   makes a fresh ApiClient for the current account
- * @param token the current session token
- * @param run   the screen's background-task runner (shows ✓ / ✗ in the log)
+ * Every membership shown here is checked ON THIS PHONE: approval signatures are verified all the
+ * way up to the admin's signing key, which this phone remembered the first time it saw it.
+ * "Certified" in the server's database is not enough.
  */
 @Composable
 fun OrgSection(
+    store: AccountStore,
+    serverUrl: String,
     api: () -> ApiClient,
     token: String,
     busy: Boolean,
     run: (label: String, block: suspend () -> String) -> Unit,
 ) {
+    val context = LocalContext.current // the Activity: the fingerprint prompt appears on top of it
     var invites by remember { mutableStateOf<InvitesResponse?>(null) }
     var people by remember { mutableStateOf<List<PersonDto>>(emptyList()) }
+    var waiting by remember { mutableStateOf<List<ApprovalRequestDto>>(emptyList()) }
+    var verdicts by remember { mutableStateOf<Map<String, Membership.Verdict>>(emptyMap()) }
+    var myKey by remember { mutableStateOf<String?>(null) }
+    var keyWarning by remember { mutableStateOf<String?>(null) }
 
     fun reload(label: String = "Refresh", before: suspend (ApiClient) -> String? = { null }) = run(label) {
         val client = api()
         val message = before(client)
+
+        // 1. Make sure this account has a signing key, and that the server knows it.
+        val me = client.me(token)
+        val local = store.signingKey.createIfMissing()
+        myKey = local
+        keyWarning = null
+        if (me.identityKey == null) {
+            client.registerIdentity(token, local)
+        } else if (me.identityKey != local) {
+            keyWarning = "The server holds a DIFFERENT signing key for this account than this phone has."
+        }
+
+        // 2. Load the organisation and check every membership here, on the phone.
         invites = client.invites(token)
-        people = client.org(token).people
-        message ?: "Up to date: ${people.size} people, ${invites?.received?.size ?: 0} invites for you."
+        val list = client.org(token).people
+        val admin = list.firstOrNull { it.role == "admin" && it.identityKey != null }
+        if (admin != null && store.trustedAdminKey() == null) {
+            store.rememberAdminKey(Membership.keySha256(admin.identityKey!!)) // trust on first use
+        }
+        val byId = list.associateBy { it.id }
+        val trusted = store.trustedAdminKey()
+        verdicts = list.associate { it.id to Membership.check(it.id, byId, serverUrl, trusted) }
+        people = list
+        waiting = client.approvals(token).waiting
+
+        message ?: "Up to date: ${list.size} people, ${waiting.size} waiting for your approval."
     }
 
     LaunchedEffect(token) { reload() }
+
+    // ---------------------------------------------------------------- my membership
+    val myId = Session.user?.id
+    Card(Modifier.fillMaxWidth()) {
+        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text("Your membership", style = MaterialTheme.typography.titleMedium)
+            when (val v = myId?.let { verdicts[it] }) {
+                is Membership.Verdict.Verified -> Text(
+                    if (v.chain.isEmpty()) "✓ Admin: the root of trust" else "✓ Approved: ${v.chain.joinToString(" ← ")}",
+                    color = Good,
+                )
+                Membership.Verdict.Pending -> Text("⏳ Waiting for the person who invited you to approve you.", color = Wait)
+                is Membership.Verdict.Unproven -> Text("⚠ ${v.reason}", color = Bad)
+                null -> Text("…")
+            }
+            myKey?.let {
+                Text("Signing key: ${store.signingKey.location() ?: "?"} · fingerprint needed for every signature")
+                Text("Your safety code: ${Membership.safetyCode(it)}", fontFamily = FontFamily.Monospace)
+            }
+            keyWarning?.let { Text("⚠ $it", color = Bad) }
+        }
+    }
+
+    // ---------------------------------------------------------------- approvals for me
+    if (waiting.isNotEmpty()) {
+        Card(Modifier.fillMaxWidth()) {
+            Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("Waiting for your approval", style = MaterialTheme.typography.titleMedium)
+                Text(
+                    "Ask them to read their safety code to you. If it matches, approve with your fingerprint.",
+                    style = MaterialTheme.typography.bodySmall,
+                )
+                waiting.forEach { w ->
+                    val code = Membership.safetyCode(w.identityKey)
+                    val rel = if (w.relationship == Relationship.SUBORDINATE) "reports to you" else if (w.relationship == Relationship.EQUAL) "your equal" else "member"
+                    Text("${w.email} · $rel")
+                    Text("Safety code: $code", fontFamily = FontFamily.Monospace)
+                    Button(
+                        enabled = !busy && myId != null,
+                        onClick = {
+                            reload("Approve") { client ->
+                                val statement = Membership.Statement(
+                                    server = serverUrl,
+                                    subjectId = w.subjectId,
+                                    subjectEmail = w.email,
+                                    subjectKeySha256 = Membership.keySha256(w.identityKey),
+                                    issuerId = myId!!,
+                                    issuedAtMillis = System.currentTimeMillis(),
+                                ).encode()
+                                val signature = store.signingKey.signWithFingerprint(
+                                    context, statement,
+                                    title = "Approve ${w.email}",
+                                    subtitle = "Safety code $code",
+                                )
+                                client.approve(token, CertifyRequest(w.subjectId, statement, signature))
+                                "Approved ${w.email} with your fingerprint."
+                            }
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                    ) { Text("Approve with fingerprint") }
+                    HorizontalDivider()
+                }
+            }
+        }
+    }
 
     // ---------------------------------------------------------------- invite someone
     var email by remember { mutableStateOf("") }
@@ -128,6 +235,15 @@ fun OrgSection(
                     else -> "—"
                 }
                 Text("${p.email} · ${p.role} · $relation")
+                when (val v = verdicts[p.id]) {
+                    is Membership.Verdict.Verified -> Text(
+                        if (v.chain.isEmpty()) "   ✓ root of trust" else "   ✓ verified · approved by ${v.chain.first()}",
+                        color = Good, style = MaterialTheme.typography.bodySmall,
+                    )
+                    Membership.Verdict.Pending -> Text("   ⏳ waiting for approval", color = Wait, style = MaterialTheme.typography.bodySmall)
+                    is Membership.Verdict.Unproven -> Text("   ⚠ not proven: ${v.reason}", color = Bad, style = MaterialTheme.typography.bodySmall)
+                    null -> {}
+                }
             }
             val sent = invites?.sent.orEmpty()
             if (sent.isNotEmpty()) {

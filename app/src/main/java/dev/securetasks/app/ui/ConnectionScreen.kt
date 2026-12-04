@@ -92,6 +92,12 @@ fun ConnectionScreen(registry: AccountRegistry, incomingLink: String?, onLinkHan
         // Never reopen an account that was just removed (that would recreate its database).
         val live = store?.takeIf { s -> entries.any { it.id == s.accountId } }
         account = live?.load()
+        // Keep the account bar label in step with the account's email.
+        val email = account?.email
+        if (live != null && email != null && entries.firstOrNull { it.id == live.accountId }?.label != email) {
+            registry.setLabel(live.accountId, email)
+            entries = registry.list()
+        }
         status = DeviceStatus.read(context, live)
         signedIn = Session.isActive
     }
@@ -163,10 +169,15 @@ fun ConnectionScreen(registry: AccountRegistry, incomingLink: String?, onLinkHan
                                     password = password,
                                     csrPem = store.identity.csrPem(),
                                     setupCode = setupCode.ifBlank { null },
+                                    inviteToken = acct.inviteToken,
                                 ),
                             )
                             onSent(r.enrollmentId)
-                            val what = if (r.mode == "reenroll") "Moving your account to this phone." else "Creating your account."
+                            val what = when {
+                                r.mode == "reenroll" -> "Moving your account to this phone."
+                                acct.inviteToken != null -> "Creating your account (the invite is accepted automatically)."
+                                else -> "Creating your account."
+                            }
                             "$what Code sent to $email (demo: open http://127.0.0.1:8025 on the laptop)."
                         }
                     },
@@ -224,6 +235,8 @@ fun ConnectionScreen(registry: AccountRegistry, incomingLink: String?, onLinkHan
                         },
                     )
                     OrgSection(
+                        store = store,
+                        serverUrl = acct.serverUrl,
                         api = { ApiClient(store.load() ?: acct, store) },
                         token = Session.token ?: "",
                         busy = busy,

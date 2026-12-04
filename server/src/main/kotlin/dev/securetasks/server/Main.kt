@@ -60,10 +60,11 @@ fun main() {
     val mailer = Mailer(config)
     val accounts = Accounts(ds = dataSource, ca = ca, mailer = mailer)
     val org = Org(ds = dataSource, mailer = mailer, serverUrl = config.serverUrl, caSpkiSha256 = ca.caSpkiSha256)
+    val memberships = Memberships(ds = dataSource, serverUrl = config.serverUrl)
 
     // Listens on plain HTTP inside the private Docker network only.
     // Caddy is the only way in: it terminates TLS 1.3 and checks client certificates.
     embeddedServer(CIO, host = "0.0.0.0", port = config.port) {
-        module(dataSource, accounts, org)
+        module(dataSource, accounts, org, memberships)
     }.start(wait = true)
 }

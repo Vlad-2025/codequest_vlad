@@ -56,7 +56,15 @@ data class OkResponse(val status: String = "ok")
 // ------------------------------------------------- accounts (milestone 2)
 
 @Serializable
-data class UserDto(val id: String, val email: String, val role: String)
+data class UserDto(
+    val id: String,
+    val email: String,
+    val role: String,
+    /** pending (waiting for approval) or certified */
+    val membership: String = Membership.PENDING,
+    /** Base64 DER public key of this person's signing key, once registered. */
+    val identityKey: String? = null,
+)
 
 /** Step 1 of creating an account (or moving your account to this phone). */
 @Serializable
@@ -67,6 +75,8 @@ data class EnrollStartRequest(
     val csrPem: String,
     /** Only for the very first account, which becomes admin. */
     val setupCode: String? = null,
+    /** From the invite link: registering through it also accepts that invite. */
+    val inviteToken: String? = null,
 )
 
 @Serializable
@@ -126,7 +136,34 @@ data class PersonDto(
     val role: String,
     /** you, manages_you, you_manage, equal, none */
     val relation: String,
+    val membership: String = Membership.PENDING,
+    val identityKey: String? = null,
+    /** The signed approval, if any. Phones check it themselves; the server's word isn't enough. */
+    val certificate: MembershipCertDto? = null,
 )
+
+@Serializable
+data class MembershipCertDto(val issuerId: String, val statement: String, val signature: String)
+
+// ------------------------------------------- signed memberships (milestone 3b)
+
+@Serializable
+data class RegisterIdentityRequest(val publicKey: String)
+
+/** Someone waiting for MY approval. */
+@Serializable
+data class ApprovalRequestDto(
+    val subjectId: String,
+    val email: String,
+    val relationship: String,
+    val identityKey: String,
+)
+
+@Serializable
+data class ApprovalsResponse(val waiting: List<ApprovalRequestDto>)
+
+@Serializable
+data class CertifyRequest(val subjectId: String, val statement: String, val signature: String)
 
 @Serializable
 data class OrgResponse(val people: List<PersonDto>)

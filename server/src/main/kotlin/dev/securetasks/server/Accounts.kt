@@ -43,7 +43,10 @@ class Accounts(private val ds: DataSource, private val ca: DeviceCa, private val
     private val log = LoggerFactory.getLogger(Accounts::class.java)
     private val random = SecureRandom()
 
-    private class UserRow(val id: UUID, val email: String, val role: String, val passwordHash: String)
+    private class UserRow(
+        val id: UUID, val email: String, val role: String, val passwordHash: String,
+        val membership: String = "pending", val identityKey: ByteArray? = null,
+    )
 
     // ------------------------------------------------------------ enrollment
 
@@ -88,8 +91,8 @@ class Accounts(private val ds: DataSource, private val ca: DeviceCa, private val
             c.prepareStatement("DELETE FROM enrollments WHERE email = ?").use { it.setString(1, email); it.executeUpdate() }
             c.prepareStatement(
                 """
-                INSERT INTO enrollments (id, email, password_hash, user_id, claims_admin, csr_pem, code_hash, expires_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, now() + interval '10 minutes')
+                INSERT INTO enrollments (id, email, password_hash, user_id, claims_admin, csr_pem, code_hash, invite_token_hash, expires_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, now() + interval '10 minutes')
                 """.trimIndent(),
             ).use { ps ->
                 ps.setObject(1, id)
@@ -99,6 +102,7 @@ class Accounts(private val ds: DataSource, private val ca: DeviceCa, private val
                 ps.setBoolean(5, claimsAdmin)
                 ps.setString(6, req.csrPem)
                 ps.setBytes(7, codeHash(id, code))
+                ps.setBytes(8, req.inviteToken?.takeIf { it.isNotBlank() }?.let { sha256(it) })
                 ps.executeUpdate()
             }
             mode
@@ -124,11 +128,12 @@ class Accounts(private val ds: DataSource, private val ca: DeviceCa, private val
 
         val result = ds.tx<EnrollFinishResponse?> { c ->
             class Pending(val email: String, val passwordHash: String, val userId: UUID?, val claimsAdmin: Boolean,
-                          val csrPem: String, val codeHash: ByteArray, val attempts: Int, val expired: Boolean)
+                          val csrPem: String, val codeHash: ByteArray, val attempts: Int, val expired: Boolean,
+                          val inviteTokenHash: ByteArray?)
 
             val p = c.prepareStatement(
                 """
-                SELECT email, password_hash, user_id, claims_admin, csr_pem, code_hash, attempts, expires_at < now()
+                SELECT email, password_hash, user_id, claims_admin, csr_pem, code_hash, attempts, expires_at < now(), invite_token_hash
                 FROM enrollments WHERE id = ? FOR UPDATE
                 """.trimIndent(),
             ).use { ps ->
@@ -136,7 +141,7 @@ class Accounts(private val ds: DataSource, private val ca: DeviceCa, private val
                 ps.executeQuery().use { rs ->
                     if (!rs.next()) null
                     else Pending(rs.getString(1), rs.getString(2), rs.getObject(3, UUID::class.java), rs.getBoolean(4),
-                        rs.getString(5), rs.getBytes(6), rs.getInt(7), rs.getBoolean(8))
+                        rs.getString(5), rs.getBytes(6), rs.getInt(7), rs.getBoolean(8), rs.getBytes(9))
                 }
             } ?: throw ApiException.badRequest("enrollment_not_found", "This code request is no longer valid. Start again.")
 
@@ -184,6 +189,26 @@ class Accounts(private val ds: DataSource, private val ca: DeviceCa, private val
             }
             c.prepareStatement("DELETE FROM sessions WHERE user_id = ?").use { it.setObject(1, user.id); it.executeUpdate() }
 
+            if (p.userId != null) {
+                // New phone = new signing key. Members must be approved again; the admin stays the root
+                // (but every phone will notice the admin key changed: see README).
+                c.prepareStatement(
+                    "UPDATE users SET identity_key = NULL, membership = CASE WHEN role = 'admin' THEN membership ELSE 'pending' END WHERE id = ?",
+                ).use { it.setObject(1, user.id); it.executeUpdate() }
+                c.prepareStatement("DELETE FROM membership_certs WHERE subject_id = ? AND ? <> 'admin'").use {
+                    it.setObject(1, user.id); it.setString(2, user.role); it.executeUpdate()
+                }
+            }
+
+            // Registered through an invite link: using the link means yes, so accept that invite now.
+            p.inviteTokenHash?.let { tokenHash ->
+                try {
+                    Org.acceptByTokenHash(c, tokenHash, user.email, user.id)
+                } catch (e: ApiException) {
+                    log.info("Invite from link not accepted automatically: {}", e.message)
+                }
+            }
+
             val issued = ca.issue(p.csrPem)
             c.prepareStatement("INSERT INTO devices (cert_sha256, user_id, subject, not_after) VALUES (?, ?, ?, ?)").use { ps ->
                 ps.setString(1, issued.sha256Hex); ps.setObject(2, user.id); ps.setString(3, issued.subject)
@@ -208,7 +233,8 @@ class Accounts(private val ds: DataSource, private val ca: DeviceCa, private val
             data class Row(val user: UserRow, val failed: Int, val locked: Boolean)
             val row = c.prepareStatement(
                 """
-                SELECT u.id, u.email, u.role, u.password_hash, u.failed_logins, coalesce(u.locked_until > now(), false)
+                SELECT u.id, u.email, u.role, u.password_hash, u.membership, u.identity_key,
+                       u.failed_logins, coalesce(u.locked_until > now(), false)
                 FROM devices d JOIN users u ON u.id = d.user_id
                 WHERE d.cert_sha256 = ? AND d.revoked_at IS NULL AND d.not_after > now()
                 FOR UPDATE OF u
@@ -217,7 +243,7 @@ class Accounts(private val ds: DataSource, private val ca: DeviceCa, private val
                 ps.setString(1, fp)
                 ps.executeQuery().use { rs ->
                     if (!rs.next()) null
-                    else Row(UserRow(rs.getObject(1, UUID::class.java), rs.getString(2), rs.getString(3), rs.getString(4)), rs.getInt(5), rs.getBoolean(6))
+                    else Row(userRow(rs), rs.getInt(7), rs.getBoolean(8))
                 }
             } ?: throw ApiException.unauthorized("unknown_device", "This phone isn't registered to an account. Create an account or move yours to this phone.")
 
@@ -255,7 +281,7 @@ class Accounts(private val ds: DataSource, private val ca: DeviceCa, private val
         return ds.connection.use { c ->
             c.prepareStatement(
                 """
-                SELECT u.id, u.email, u.role, u.password_hash
+                SELECT u.id, u.email, u.role, u.password_hash, u.membership, u.identity_key
                 FROM sessions s
                 JOIN devices d ON d.cert_sha256 = s.cert_sha256
                 JOIN users u ON u.id = s.user_id
@@ -266,7 +292,7 @@ class Accounts(private val ds: DataSource, private val ca: DeviceCa, private val
                 ps.setBytes(1, sha256(token)); ps.setString(2, certSha256)
                 ps.executeQuery().use { rs ->
                     if (!rs.next()) throw ApiException.unauthorized("not_signed_in", "Your session ended. Please sign in again.")
-                    UserRow(rs.getObject(1, UUID::class.java), rs.getString(2), rs.getString(3), rs.getString(4)).toDto()
+                    userRow(rs).toDto()
                 }
             }
         }
@@ -282,18 +308,23 @@ class Accounts(private val ds: DataSource, private val ca: DeviceCa, private val
     // ------------------------------------------------------------ helpers
 
     private fun findUserByEmail(c: Connection, email: String): UserRow? =
-        c.prepareStatement("SELECT id, email, role, password_hash FROM users WHERE email = ?").use { ps ->
+        c.prepareStatement("SELECT id, email, role, password_hash, membership, identity_key FROM users WHERE email = ?").use { ps ->
             ps.setString(1, email)
-            ps.executeQuery().use { rs -> if (rs.next()) UserRow(rs.getObject(1, UUID::class.java), rs.getString(2), rs.getString(3), rs.getString(4)) else null }
+            ps.executeQuery().use { rs -> if (rs.next()) userRow(rs) else null }
         }
 
     private fun findUserById(c: Connection, id: UUID): UserRow? =
-        c.prepareStatement("SELECT id, email, role, password_hash FROM users WHERE id = ?").use { ps ->
+        c.prepareStatement("SELECT id, email, role, password_hash, membership, identity_key FROM users WHERE id = ?").use { ps ->
             ps.setObject(1, id)
-            ps.executeQuery().use { rs -> if (rs.next()) UserRow(rs.getObject(1, UUID::class.java), rs.getString(2), rs.getString(3), rs.getString(4)) else null }
+            ps.executeQuery().use { rs -> if (rs.next()) userRow(rs) else null }
         }
 
-    private fun UserRow.toDto() = UserDto(id.toString(), email, role)
+    /** Columns: id, email, role, password_hash, membership, identity_key. */
+    private fun userRow(rs: java.sql.ResultSet) = UserRow(
+        rs.getObject(1, UUID::class.java), rs.getString(2), rs.getString(3), rs.getString(4), rs.getString(5), rs.getBytes(6),
+    )
+
+    private fun UserRow.toDto() = UserDto(id.toString(), email, role, membership, identityKey?.let { Base64.getEncoder().encodeToString(it) })
 
     private fun codeHash(id: UUID, code: String) = sha256("$id:$code")
 

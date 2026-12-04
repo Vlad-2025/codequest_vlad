@@ -163,17 +163,18 @@ class Vault private constructor(accountId: String) {
 
     // ------------------------------------------------------------------ schema
 
-    private object Schema : SupportSQLiteOpenHelper.Callback(1) {
+    private object Schema : SupportSQLiteOpenHelper.Callback(2) {
         override fun onCreate(db: SupportSQLiteDatabase) {
             db.execSQL(
                 """
                 CREATE TABLE account (
-                    id         INTEGER PRIMARY KEY CHECK (id = 1),
-                    server_url TEXT NOT NULL,
-                    ca_pin     BLOB NOT NULL,
-                    ca_cert    BLOB,
-                    email      TEXT,
-                    role       TEXT
+                    id           INTEGER PRIMARY KEY CHECK (id = 1),
+                    server_url   TEXT NOT NULL,
+                    ca_pin       BLOB NOT NULL,
+                    ca_cert      BLOB,
+                    email        TEXT,
+                    role         TEXT,
+                    invite_token TEXT
                 )
                 """.trimIndent(),
             )
@@ -189,10 +190,19 @@ class Vault private constructor(accountId: String) {
                 )
                 """.trimIndent(),
             )
+            createTrust(db)
         }
 
         override fun onUpgrade(db: SupportSQLiteDatabase, oldVersion: Int, newVersion: Int) {
-            // Versioned migrations arrive with the task tables (milestone 4).
+            if (oldVersion < 2) {
+                db.execSQL("ALTER TABLE account ADD COLUMN invite_token TEXT")
+                createTrust(db)
+            }
+        }
+
+        /** Things this phone decided to trust, e.g. the admin's signing key the first time it saw it. */
+        private fun createTrust(db: SupportSQLiteDatabase) {
+            db.execSQL("CREATE TABLE trust (name TEXT PRIMARY KEY, value TEXT NOT NULL)")
         }
     }
 
