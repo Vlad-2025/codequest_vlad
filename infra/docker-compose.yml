@@ -37,6 +37,8 @@ services:
       SMTP_PORT: "1025"
       SMTP_STARTTLS: "false"
       MAIL_FROM: "SecureTasks <no-reply@securetasks.local>"
+      # How phones reach this server; goes into invite links. Demo: USB + adb reverse.
+      SERVER_URL: https://localhost:8443
     secrets: [db_password, ca_cert, ca_key]
     volumes:
       - api-data:/data                # holds the one-time setup code until it is used

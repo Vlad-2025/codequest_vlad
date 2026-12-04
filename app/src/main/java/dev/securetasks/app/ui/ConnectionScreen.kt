@@ -156,32 +156,40 @@ fun ConnectionScreen(store: AccountStore, incomingLink: String?, onLinkHandled: 
                 },
             )
 
-            else -> HomeCard(
-                email = Session.user?.email ?: acct.email ?: "",
-                role = Session.user?.role ?: acct.role ?: "?",
-                busy = busy,
-                onCheck = {
-                    task("Check") {
-                        val api = ApiClient(acct, store)
-                        val me = try {
-                            api.me(Session.token ?: error("Not signed in"))
-                        } catch (e: ApiClient.ApiError) {
-                            if (e.httpStatus == 401) store.endSession() // expired or ended on the server
-                            throw e
+            else -> {
+                HomeCard(
+                    email = Session.user?.email ?: acct.email ?: "",
+                    role = Session.user?.role ?: acct.role ?: "?",
+                    busy = busy,
+                    onCheck = {
+                        task("Check") {
+                            val api = ApiClient(acct, store)
+                            val me = try {
+                                api.me(Session.token ?: error("Not signed in"))
+                            } catch (e: ApiClient.ApiError) {
+                                if (e.httpStatus == 401) store.endSession() // expired or ended on the server
+                                throw e
+                            }
+                            val hs = api.lastHandshake
+                            "Server confirms: ${me.email} (${me.role}) over ${hs?.tlsVersion?.javaName} " +
+                                "${hs?.cipherSuite?.javaName}, session tied to this phone's certificate."
                         }
-                        val hs = api.lastHandshake
-                        "Server confirms: ${me.email} (${me.role}) over ${hs?.tlsVersion?.javaName} " +
-                            "${hs?.cipherSuite?.javaName}, session tied to this phone's certificate."
-                    }
-                },
-                onSignOut = {
-                    task("Sign out") {
-                        Session.token?.let { runCatching { ApiClient(acct, store).logout(it) } }
-                        store.endSession()
-                        "Signed out."
-                    }
-                },
-            )
+                    },
+                    onSignOut = {
+                        task("Sign out") {
+                            Session.token?.let { runCatching { ApiClient(acct, store).logout(it) } }
+                            store.endSession()
+                            "Signed out."
+                        }
+                    },
+                )
+                OrgSection(
+                    api = { ApiClient(store.load() ?: acct, store) },
+                    token = Session.token ?: "",
+                    busy = busy,
+                    run = { label, block -> task(label, block) },
+                )
+            }
         }
 
         if (acct != null) {
@@ -320,8 +328,9 @@ private fun EnrollmentPrompt(
             when {
                 link == null -> Text("Rejected link: ${parsed.exceptionOrNull()?.message}")
                 alreadyEnrolledWith != null -> Text(
-                    "This phone is already connected to $alreadyEnrolledWith. " +
-                        "Use \"Forget server\" first; links never silently replace a trusted server.",
+                    "This phone is already connected to $alreadyEnrolledWith. If the link is an invite for the " +
+                        "account on this phone, just sign in: it's under \"Invites for you\". For another person's " +
+                        "account, use \"Forget server\" first; links never silently replace a trusted server.",
                 )
                 else -> {
                     Text("Trust this company server?", style = MaterialTheme.typography.titleMedium)

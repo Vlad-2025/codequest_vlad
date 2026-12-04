@@ -19,6 +19,8 @@ data class ServerConfig(
     val smtpUser: String?,
     val smtpPassword: String?,
     val mailFrom: String,
+    /** The address phones use to reach this server; goes into invite links. */
+    val serverUrl: String,
 ) {
     companion object {
         fun fromEnv(): ServerConfig {
@@ -44,6 +46,7 @@ data class ServerConfig(
                 smtpUser = System.getenv("SMTP_USER")?.takeIf { it.isNotBlank() },
                 smtpPassword = secretFile("SMTP_PASSWORD_FILE"),
                 mailFrom = env("MAIL_FROM"),
+                serverUrl = env("SERVER_URL"),
             )
         }
     }
@@ -53,15 +56,14 @@ fun main() {
     val config = ServerConfig.fromEnv()
     val dataSource = Db.connectAndMigrate(config)
     SetupCode.ensure(dataSource, config.dataDir)
-    val accounts = Accounts(
-        ds = dataSource,
-        ca = DeviceCa(config.caCertFile, config.caKeyFile),
-        mailer = Mailer(config),
-    )
+    val ca = DeviceCa(config.caCertFile, config.caKeyFile)
+    val mailer = Mailer(config)
+    val accounts = Accounts(ds = dataSource, ca = ca, mailer = mailer)
+    val org = Org(ds = dataSource, mailer = mailer, serverUrl = config.serverUrl, caSpkiSha256 = ca.caSpkiSha256)
 
     // Listens on plain HTTP inside the private Docker network only.
     // Caddy is the only way in: it terminates TLS 1.3 and checks client certificates.
     embeddedServer(CIO, host = "0.0.0.0", port = config.port) {
-        module(dataSource, accounts)
+        module(dataSource, accounts, org)
     }.start(wait = true)
 }

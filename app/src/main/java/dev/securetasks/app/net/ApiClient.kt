@@ -2,15 +2,19 @@ package dev.securetasks.app.net
 
 import dev.securetasks.app.account.AccountStore
 import dev.securetasks.app.identity.DeviceIdentity
+import dev.securetasks.shared.CreateInviteRequest
 import dev.securetasks.shared.EnrollFinishRequest
 import dev.securetasks.shared.EnrollFinishResponse
 import dev.securetasks.shared.EnrollStartRequest
 import dev.securetasks.shared.EnrollStartResponse
 import dev.securetasks.shared.ErrorResponse
 import dev.securetasks.shared.HealthResponse
+import dev.securetasks.shared.InviteDto
+import dev.securetasks.shared.InvitesResponse
 import dev.securetasks.shared.LoginRequest
 import dev.securetasks.shared.LoginResponse
 import dev.securetasks.shared.OkResponse
+import dev.securetasks.shared.OrgResponse
 import dev.securetasks.shared.Protocol
 import dev.securetasks.shared.UserDto
 import dev.securetasks.shared.WhoAmIResponse
@@ -96,6 +100,16 @@ class ApiClient(account: AccountStore.Account, store: AccountStore) {
     suspend fun me(token: String): UserDto = get("/me", token)
 
     suspend fun logout(token: String): OkResponse = post("/auth/logout", OkResponse(), token)
+
+    suspend fun createInvite(token: String, email: String, relationship: String): InviteDto =
+        post("/invites", CreateInviteRequest(email, relationship), token)
+
+    suspend fun invites(token: String): InvitesResponse = get("/invites", token)
+
+    suspend fun respondInvite(token: String, inviteId: String, accept: Boolean): OkResponse =
+        post("/invites/$inviteId/" + (if (accept) "accept" else "decline"), OkResponse(), token)
+
+    suspend fun org(token: String): OrgResponse = get("/org", token)
 
     // ---------------------------------------------------------------- plumbing
 

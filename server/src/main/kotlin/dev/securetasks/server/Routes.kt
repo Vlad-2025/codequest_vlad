@@ -1,5 +1,6 @@
 package dev.securetasks.server
 
+import dev.securetasks.shared.CreateInviteRequest
 import dev.securetasks.shared.EnrollFinishRequest
 import dev.securetasks.shared.EnrollStartRequest
 import dev.securetasks.shared.ErrorResponse
@@ -7,6 +8,7 @@ import dev.securetasks.shared.HealthResponse
 import dev.securetasks.shared.LoginRequest
 import dev.securetasks.shared.OkResponse
 import dev.securetasks.shared.Protocol
+import dev.securetasks.shared.UserDto
 import dev.securetasks.shared.WhoAmIResponse
 import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpStatusCode
@@ -61,7 +63,15 @@ private fun ApplicationCall.bearerToken(): String? =
         ?.takeIf { it.startsWith("Bearer ") }
         ?.removePrefix("Bearer ")?.trim()?.takeIf { it.isNotEmpty() }
 
-fun Application.module(ds: DataSource, accounts: Accounts) {
+fun Application.module(ds: DataSource, accounts: Accounts, org: Org) {
+
+    /** The signed-in user: valid session token AND the certificate it was issued to. */
+    suspend fun ApplicationCall.user(): UserDto {
+        val fp = clientCert()
+        val token = bearerToken()
+        return withContext(Dispatchers.IO) { accounts.sessionUser(fp, token) }
+    }
+
     install(ContentNegotiation) { json(Json { encodeDefaults = true; ignoreUnknownKeys = true }) }
     install(CallLogging) // method, path, status only: no headers or bodies (passwords, codes) in logs
     install(ApiVersionHeader)
@@ -133,9 +143,37 @@ fun Application.module(ds: DataSource, accounts: Accounts) {
             // ---- need certificate + session token (and they must belong together)
 
             get("/me") {
-                val fp = call.clientCert()
-                val token = call.bearerToken()
-                call.respond(withContext(Dispatchers.IO) { accounts.sessionUser(fp, token) })
+                call.respond(call.user())
+            }
+
+            // ---- organisation (milestone 3)
+
+            post("/invites") {
+                val me = call.user()
+                val req = call.receive<CreateInviteRequest>()
+                call.respond(withContext(Dispatchers.IO) { org.createInvite(me, req) })
+            }
+
+            get("/invites") {
+                val me = call.user()
+                call.respond(withContext(Dispatchers.IO) { org.invites(me) })
+            }
+
+            post("/invites/{id}/accept") {
+                val me = call.user()
+                val id = call.parameters["id"].orEmpty()
+                call.respond(withContext(Dispatchers.IO) { org.respond(me, id, accept = true) })
+            }
+
+            post("/invites/{id}/decline") {
+                val me = call.user()
+                val id = call.parameters["id"].orEmpty()
+                call.respond(withContext(Dispatchers.IO) { org.respond(me, id, accept = false) })
+            }
+
+            get("/org") {
+                val me = call.user()
+                call.respond(withContext(Dispatchers.IO) { org.org(me) })
             }
 
             post("/auth/logout") {

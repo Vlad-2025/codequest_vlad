@@ -78,8 +78,10 @@ class Accounts(private val ds: DataSource, private val ca: DeviceCa, private val
                         )
                     if (!SetupCode.matches(c, setup)) throw ApiException.forbidden("bad_setup_code", "Wrong setup code.")
                     claimsAdmin = true
+                } else if (!Org.hasPendingInvite(c, email)) {
+                    // Once an admin exists, nobody joins without an invite.
+                    throw ApiException.forbidden("invite_required", "This server is invite-only. Ask someone in your company to invite $email.")
                 }
-                // Milestone 3 will require an invite here once an admin exists.
                 passwordHash = Passwords.hash(req.password)
                 mode = "register"
             }
@@ -293,18 +295,11 @@ class Accounts(private val ds: DataSource, private val ca: DeviceCa, private val
 
     private fun UserRow.toDto() = UserDto(id.toString(), email, role)
 
-    private fun normaliseEmail(raw: String): String {
-        val email = raw.trim().lowercase()
-        if (email.length > 254 || !EMAIL.matches(email)) throw ApiException.badRequest("bad_email", "That doesn't look like an email address.")
-        return email
-    }
-
     private fun codeHash(id: UUID, code: String) = sha256("$id:$code")
 
     private fun sha256(s: String): ByteArray = MessageDigest.getInstance("SHA-256").digest(s.toByteArray(Charsets.UTF_8))
 
     private companion object {
-        val EMAIL = Regex("^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$")
         const val MAX_CODE_ATTEMPTS = 5
         const val MAX_LOGIN_FAILURES = 5
         const val SESSION_HOURS = 12

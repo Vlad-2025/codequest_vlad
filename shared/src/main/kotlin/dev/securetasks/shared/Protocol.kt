@@ -93,6 +93,44 @@ data class LoginRequest(val password: String)
 @Serializable
 data class LoginResponse(val token: String, val expiresAtMillis: Long, val user: UserDto)
 
+// ---------------------------------------------- organisation (milestone 3)
+
+/** What the invited person becomes relative to the person inviting them. */
+object Relationship {
+    const val SUBORDINATE = "subordinate"
+    const val EQUAL = "equal"
+    val all = setOf(SUBORDINATE, EQUAL)
+}
+
+@Serializable
+data class CreateInviteRequest(val email: String, val relationship: String)
+
+@Serializable
+data class InviteDto(
+    val id: String,
+    val email: String,
+    val inviterEmail: String,
+    val relationship: String,
+    /** pending, accepted or declined */
+    val status: String,
+    val expiresAtMillis: Long,
+)
+
+@Serializable
+data class InvitesResponse(val received: List<InviteDto>, val sent: List<InviteDto>)
+
+@Serializable
+data class PersonDto(
+    val id: String,
+    val email: String,
+    val role: String,
+    /** you, manages_you, you_manage, equal, none */
+    val relation: String,
+)
+
+@Serializable
+data class OrgResponse(val people: List<PersonDto>)
+
 // ---------------------------------------------------------------- helpers
 
 enum class Compatibility { OK, APP_TOO_OLD, SERVER_TOO_OLD }

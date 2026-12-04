@@ -47,6 +47,9 @@ class DeviceCa(caCertFile: Path, caKeyFile: Path) {
         KeyFactory.getInstance("EC").generatePrivate(PKCS8EncodedKeySpec(Pem.decode(Files.readString(caKeyFile), "PRIVATE KEY")))
     private val random = SecureRandom()
 
+    /** SHA-256 of the company CA's public key: the fingerprint that goes into enrollment links. */
+    val caSpkiSha256: ByteArray get() = MessageDigest.getInstance("SHA-256").digest(caCert.publicKey.encoded)
+
     /** Parses a CSR and checks it: valid self-signature (the phone holds the key) and an EC P-256 key. */
     fun checkCsr(csrPem: String): PKCS10CertificationRequest {
         val csr = try {

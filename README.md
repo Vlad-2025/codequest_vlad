@@ -10,12 +10,18 @@ Self-hosted, end-to-end-secured task manager: one server per company, Android cl
   - The **server signs the phone's certificate** during registration (no more sign-client.sh).
   - Sign-in = password + this phone's certificate -> 12-hour session that only works from this phone.
   - 5 wrong codes or passwords -> blocked (code: start again; password: 15 minutes).
-- **Milestone 2b (this step):** encrypted local database (SQLCipher) on the phone.
+- **Milestone 2b (done):** encrypted local database (SQLCipher) on the phone.
   - Holds the account settings and the session (you stay signed in for up to 12 hours).
   - Its key is wrapped by a Keystore key (StrongBox if available) usable only while unlocked.
   - "Forget server" destroys that key: the database file becomes unreadable (crypto-shredding).
   - Demo proof: `adb exec-out run-as dev.securetasks.app cat databases/acct_default.db | head -c 64 | xxd`
     shows random bytes, not the "SQLite format 3" header of a normal database.
+
+- **Milestone 3a (this step):** organisation.
+  - Signed-in people invite an email address as **reports to me** (subordinate) or **equal**.
+  - Invites expire after 7 days (then deleted). Once the admin exists, registration is invite-only.
+  - Accept / decline in the app. Accepting creates the relation; loops in the hierarchy are refused.
+  - "People" shows everyone and how they relate to you.
 
 ## Layout
 ```
@@ -43,6 +49,15 @@ Install/update the app: Android Studio **Run ▶**, or
 2. App: email, password (10+ characters), setup code -> **Send verification code**
 3. Code: open http://127.0.0.1:8025 on the laptop -> type it in the app -> **Confirm**
 4. You're signed in as **admin**. **Check session** proves the token + certificate pairing.
+
+## Try the invite flow (one phone, until the account switcher exists)
+1. As admin: **Send invite** to `test2@mail.com`, "Reports to me". The email is in Mailpit.
+2. Phone: **Forget server**, then open the link from the email (copy it from Mailpit):
+   `adb shell "am start -a android.intent.action.VIEW -d '<link>'"` -> **Trust**.
+3. Create `test2@mail.com` (no setup code) -> code from Mailpit -> signed in.
+4. **Invites for you** -> **Accept**. "People" now shows the admin as *your manager*.
+5. Back to admin: **Forget server**, open the same link, enter the admin's email and password
+   ("moving your account to this phone"), code from Mailpit. "People" shows test2 *reports to you*.
 
 ## Useful
 - Logs: `cd infra && docker compose logs -f api caddy`
