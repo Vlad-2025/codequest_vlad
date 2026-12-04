@@ -32,6 +32,13 @@ import io.ktor.server.routing.get
 import io.ktor.server.routing.post
 import io.ktor.server.routing.route
 import io.ktor.server.routing.routing
+import io.ktor.server.websocket.WebSockets
+import io.ktor.server.websocket.webSocket
+import io.ktor.server.websocket.timeout
+import io.ktor.server.websocket.pingPeriod
+import io.ktor.websocket.CloseReason
+import io.ktor.websocket.close
+import kotlin.time.Duration.Companion.seconds
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
@@ -80,6 +87,11 @@ fun Application.module(ds: DataSource, accounts: Accounts, org: Org, memberships
     install(ContentNegotiation) { json(Json { encodeDefaults = true; ignoreUnknownKeys = true }) }
     install(CallLogging) // method, path, status only: no headers or bodies (passwords, codes) in logs
     install(ApiVersionHeader)
+    install(WebSockets) {
+        pingPeriod = 20.seconds // keeps the connection alive through Caddy and adb reverse
+        timeout = 40.seconds
+        maxFrameSize = 64 * 1024L
+    }
     install(StatusPages) {
         exception<ApiException> { call, e ->
             call.respond(e.status, ErrorResponse(e.code, e.message))
@@ -216,6 +228,23 @@ fun Application.module(ds: DataSource, accounts: Accounts, org: Org, memberships
             get("/audit/chain") {
                 val me = call.user()
                 call.respond(withContext(Dispatchers.IO) { AuditLog.chain(ds, me) })
+            }
+
+            // ---- live events (milestone 8): needs certificate + session, like every other private route
+
+            webSocket("/events") {
+                val me = try {
+                    call.user()
+                } catch (e: ApiException) {
+                    close(CloseReason(CloseReason.Codes.VIOLATED_POLICY, "not signed in"))
+                    return@webSocket
+                }
+                Events.register(me.id, this)
+                try {
+                    for (frame in incoming) { /* clients don't send anything */ }
+                } finally {
+                    Events.unregister(me.id, this)
+                }
             }
 
             // ---- groups (milestone 6)

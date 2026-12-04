@@ -94,10 +94,18 @@ Self-hosted, end-to-end-secured task manager: one server per company, Android cl
   - Encryption: per-member key wrapping (hybrid X25519 + ML-KEM-768). Production path: MLS (RFC 9420)
     group keys with automatic rotation on every membership change.
 
-- **Milestone 7 (this step):** graph view. **Graph** on a task draws its delegation tree (Compose
+- **Milestone 7 (done):** graph view. **Graph** on a task draws its delegation tree (Compose
   Canvas): nodes = people (group hand-offs expanded into members), arrows = hand-offs with 🔒 when the
   signature verifies on this phone (⚠ in red when not), colour = task status, purple = creator,
   yellow ring = whoever made the last change, plus "N of 3 levels used".
+
+- **Milestone 8 (this step):** notifications, with no third-party push service.
+  - App open: a WebSocket to your own server (same TLS 1.3 + pinning + client certificate; "● live" at
+    the top). Events are content-free ("task X changed"); the app syncs and decrypts by itself.
+  - App closed: a WorkManager check every 15 minutes while the phone is unlocked.
+  - Notifications: "New task for you: <title>" and "✓ Done: <title>", only when the latest signed
+    change checks out. Lock screen: "SecureTasks · 1 update", no content.
+  - Production path: self-hosted push (ntfy / UnifiedPush) to wake phones instantly.
 
 ## Looking at the server database
 `infra/scripts/db.sh` opens psql (`\dt` lists tables, `\d tasks` shows one, `\q` quits), or run one query:

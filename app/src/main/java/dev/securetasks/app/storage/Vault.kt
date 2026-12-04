@@ -163,7 +163,7 @@ class Vault private constructor(accountId: String) {
 
     // ------------------------------------------------------------------ schema
 
-    private object Schema : SupportSQLiteOpenHelper.Callback(4) {
+    private object Schema : SupportSQLiteOpenHelper.Callback(5) {
         override fun onCreate(db: SupportSQLiteDatabase) {
             db.execSQL(
                 """
@@ -193,6 +193,7 @@ class Vault private constructor(accountId: String) {
             createTrust(db)
             createTaskTables(db)
             createAudit(db)
+            createSeen(db)
         }
 
         override fun onUpgrade(db: SupportSQLiteDatabase, oldVersion: Int, newVersion: Int) {
@@ -202,6 +203,12 @@ class Vault private constructor(accountId: String) {
             }
             if (oldVersion < 3) createTaskTables(db)
             if (oldVersion < 4) createAudit(db)
+            if (oldVersion < 5) createSeen(db)
+        }
+
+        /** Last status this phone saw per task, to notify only about real changes. */
+        private fun createSeen(db: SupportSQLiteDatabase) {
+            db.execSQL("CREATE TABLE seen_status (task_id TEXT PRIMARY KEY, status TEXT NOT NULL)")
         }
 
         /** This account's own hash-chained audit log (same rules as the server's). */

@@ -10,6 +10,7 @@ import dev.securetasks.shared.EnrollFinishResponse
 import dev.securetasks.shared.EnrollStartRequest
 import dev.securetasks.shared.EnrollStartResponse
 import dev.securetasks.shared.ErrorResponse
+import dev.securetasks.shared.EventDto
 import dev.securetasks.shared.GroupChangeRequest
 import dev.securetasks.shared.GroupsResponse
 import dev.securetasks.shared.HealthResponse
@@ -37,6 +38,9 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.TlsVersion
+import okhttp3.Response
+import okhttp3.WebSocket
+import okhttp3.WebSocketListener
 import java.io.IOException
 import java.net.URI
 import java.util.Base64
@@ -141,6 +145,26 @@ class ApiClient(account: AccountStore.Account, store: AccountStore) {
     suspend fun auditChain(token: String): AuditResponse = get("/audit/chain", token)
 
     suspend fun taskAction(token: String, req: TaskActionRequest): OkResponse = post("/tasks/actions", req, token)
+
+    /**
+     * Opens the live event connection (WebSocket, same TLS 1.3 + pinning + client certificate).
+     * [received] gets content-free events; [ended] is called when the connection ends.
+     */
+    fun openEvents(token: String, opened: () -> Unit, received: (EventDto) -> Unit, ended: () -> Unit): WebSocket {
+        val request = Request.Builder()
+            .url(baseUrl + Protocol.API_PREFIX + "/events")
+            .header("Authorization", "Bearer $token")
+            .build()
+        val wsClient = client.newBuilder().pingInterval(20, TimeUnit.SECONDS).build()
+        return wsClient.newWebSocket(request, object : WebSocketListener() {
+            override fun onOpen(webSocket: WebSocket, response: Response) = opened()
+            override fun onMessage(webSocket: WebSocket, text: String) {
+                runCatching { json.decodeFromString(EventDto.serializer(), text) }.getOrNull()?.let(received)
+            }
+            override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) = ended()
+            override fun onClosed(webSocket: WebSocket, code: Int, reason: String) = ended()
+        })
+    }
 
     // ---------------------------------------------------------------- plumbing
 

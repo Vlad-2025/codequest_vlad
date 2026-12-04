@@ -47,6 +47,7 @@ fun GroupsSection(
     serverUrl: String,
     api: () -> ApiClient,
     token: String,
+    refreshTick: Int,
     busy: Boolean,
     run: (label: String, block: suspend () -> String) -> Unit,
 ) {
@@ -68,7 +69,7 @@ fun GroupsSection(
         message ?: "Groups up to date: ${groups.size}."
     }
 
-    LaunchedEffect(token) { reload() }
+    LaunchedEffect(token, refreshTick) { reload() }
 
     suspend fun sign(client: ApiClient, groupId: String, action: String, userId: String, role: String, name: String, prompt: String) {
         val statement = Groups.Statement(

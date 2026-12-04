@@ -57,6 +57,7 @@ fun OrgSection(
     serverUrl: String,
     api: () -> ApiClient,
     token: String,
+    refreshTick: Int,
     busy: Boolean,
     run: (label: String, block: suspend () -> String) -> Unit,
 ) {
@@ -108,7 +109,7 @@ fun OrgSection(
         message ?: "Up to date: ${list.size} people, ${waiting.size} waiting for your approval."
     }
 
-    LaunchedEffect(token) { reload() }
+    LaunchedEffect(token, refreshTick) { reload() }
 
     // ---------------------------------------------------------------- my membership
     val myId = Session.user?.id

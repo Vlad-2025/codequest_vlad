@@ -1,6 +1,7 @@
 package dev.securetasks.server
 
 import dev.securetasks.shared.EdgeDto
+import dev.securetasks.shared.EventDto
 import dev.securetasks.shared.Groups
 import dev.securetasks.shared.Membership
 import dev.securetasks.shared.OkResponse
@@ -212,6 +213,8 @@ class Tasks(private val ds: DataSource, private val serverUrl: String) {
 
             insertActionAndAudit(c, taskId, myId, st, req, hash, me)
         }
+        // Tell everyone involved (content-free) so their apps sync and decrypt the change themselves.
+        Events.send(Events.taskParticipants(ds, taskId), EventDto("task", st.taskId))
         return OkResponse()
     }
 

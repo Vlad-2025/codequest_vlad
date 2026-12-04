@@ -28,6 +28,7 @@ dependencies {
     implementation(libs.ktor.server.content.negotiation)
     implementation(libs.ktor.server.call.logging)
     implementation(libs.ktor.server.status.pages)
+    implementation(libs.ktor.server.websockets) // live, content-free change events
     implementation(libs.ktor.serialization.json)
     implementation(libs.hikari)
     implementation(libs.postgresql)

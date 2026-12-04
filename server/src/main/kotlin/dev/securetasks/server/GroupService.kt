@@ -1,5 +1,6 @@
 package dev.securetasks.server
 
+import dev.securetasks.shared.EventDto
 import dev.securetasks.shared.GroupChangeRequest
 import dev.securetasks.shared.GroupDto
 import dev.securetasks.shared.GroupMemberDto
@@ -125,6 +126,7 @@ class GroupService(private val ds: DataSource, private val serverUrl: String) {
             AuditLog.append(c, myId, "group_${st.action}", "${st.groupId}:${st.userId}", TaskActions.hash(req.statement))
             log.info("Group {} {} {} by {}", st.groupId.take(8), st.action, st.userId.take(8), me.email)
         }
+        Events.send(listOf(st.userId, me.id), EventDto("groups"))
         return OkResponse()
     }
 

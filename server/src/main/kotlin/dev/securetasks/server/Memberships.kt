@@ -4,6 +4,7 @@ import dev.securetasks.shared.ApprovalRequestDto
 import dev.securetasks.shared.ApprovalsResponse
 import dev.securetasks.shared.CertifyRequest
 import dev.securetasks.shared.EncryptionKeys
+import dev.securetasks.shared.EventDto
 import dev.securetasks.shared.RegisterEncryptionKeyRequest
 import dev.securetasks.shared.Membership
 import dev.securetasks.shared.OkResponse
@@ -157,6 +158,7 @@ class Memberships(private val ds: DataSource, private val serverUrl: String) {
             AuditLog.append(c, myId, "member_approved", subjectId.toString(), TaskActions.hash(req.statement))
             log.info("{} approved {}", me.email, subject.email)
         }
+        Events.send(listOf(subjectId.toString()), EventDto("org"))
         return OkResponse()
     }
 

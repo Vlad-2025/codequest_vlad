@@ -191,6 +191,19 @@ data class CertifyRequest(val subjectId: String, val statement: String, val sign
 @Serializable
 data class OrgResponse(val people: List<PersonDto>)
 
+// ---------------------------------------------------------------- live events (milestone 8)
+
+/**
+ * Sent over the WebSocket. Deliberately content-free: it only says WHAT changed (a task id, or that
+ * the organisation / groups changed). The phone then syncs and decrypts the details itself.
+ */
+@Serializable
+data class EventDto(
+    /** task, org, groups */
+    val type: String,
+    val taskId: String? = null,
+)
+
 // ---------------------------------------------------------------- helpers
 
 enum class Compatibility { OK, APP_TOO_OLD, SERVER_TOO_OLD }

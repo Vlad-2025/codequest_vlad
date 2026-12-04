@@ -187,6 +187,30 @@ class AccountStore(context: Context, val accountId: String) {
         }
     }
 
+    /** The saved session without touching the screen's Session (for the background check). */
+    fun storedSession(): Pair<String, UserDto>? =
+        db().query("SELECT token, user_id, email, role, expires_at FROM session WHERE id = 1").use { c ->
+            if (!c.moveToFirst() || c.getLong(4) <= System.currentTimeMillis()) null
+            else c.getString(0) to UserDto(c.getString(1), c.getString(2), c.getString(3))
+        }
+
+    fun seenStatuses(): Map<String, String> =
+        db().query("SELECT task_id, status FROM seen_status").use { c ->
+            buildMap { while (c.moveToNext()) put(c.getString(0), c.getString(1)) }
+        }
+
+    fun setSeen(taskId: String, status: String) {
+        db().execSQL("INSERT OR REPLACE INTO seen_status (task_id, status) VALUES (?, ?)", arrayOf<Any?>(taskId, status))
+    }
+
+    /** False until the first sync: then we only record what exists, without a flood of notifications. */
+    fun watchStarted(): Boolean =
+        db().query("SELECT value FROM meta WHERE name = 'watch_started'").use { c -> c.moveToFirst() }
+
+    fun markWatchStarted() {
+        db().execSQL("INSERT OR REPLACE INTO meta (name, value) VALUES ('watch_started', 1)")
+    }
+
     fun endSession() {
         Session.clear()
         db().execSQL("DELETE FROM session")

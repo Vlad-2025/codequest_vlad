@@ -27,6 +27,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -47,7 +48,10 @@ import dev.securetasks.shared.EnrollFinishRequest
 import dev.securetasks.shared.EnrollStartRequest
 import dev.securetasks.shared.EnrollmentLink
 import dev.securetasks.shared.Protocol
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.text.DateFormat
@@ -84,6 +88,11 @@ fun ConnectionScreen(registry: AccountRegistry, incomingLink: String?, onLinkHan
     var status by remember(store) { mutableStateOf(DeviceStatus.read(context, store)) }
     var signedIn by remember(store) { mutableStateOf(Session.isActive) }
     var log by remember { mutableStateOf(listOf<String>()) }
+    // Live events bump these; each section reloads when its tick changes.
+    var taskTick by remember { mutableStateOf(0) }
+    var orgTick by remember { mutableStateOf(0) }
+    var groupTick by remember { mutableStateOf(0) }
+    var live by remember { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
 
     fun say(msg: String) { log = (listOf(msg) + log).take(30) }
@@ -124,6 +133,36 @@ fun ConnectionScreen(registry: AccountRegistry, incomingLink: String?, onLinkHan
         }
     }
 
+    // Live, content-free events from the server while the app is open; reconnects after 5 s if dropped.
+    LaunchedEffect(store, signedIn) {
+        val s = store ?: return@LaunchedEffect
+        val acct0 = s.load() ?: return@LaunchedEffect
+        val token = Session.token ?: return@LaunchedEffect
+        if (!signedIn) return@LaunchedEffect
+        while (isActive) {
+            val ended = CompletableDeferred<Unit>()
+            val ws = ApiClient(acct0, s).openEvents(
+                token,
+                opened = { live = true },
+                received = { e ->
+                    when (e.type) {
+                        "task" -> taskTick++
+                        "org" -> orgTick++
+                        "groups" -> groupTick++
+                    }
+                },
+                ended = { ended.complete(Unit) },
+            )
+            try {
+                ended.await()
+            } finally {
+                ws.cancel()
+                live = false
+            }
+            delay(5_000)
+        }
+    }
+
     val activeEntry = entries.firstOrNull { it.id == activeId }
     val stripe = activeEntry?.let { accountColor(it.colorIndex) } ?: Color.Gray
 
@@ -133,7 +172,10 @@ fun ConnectionScreen(registry: AccountRegistry, incomingLink: String?, onLinkHan
             Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            Text("SecureTasks", style = MaterialTheme.typography.titleLarge)
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("SecureTasks", style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f))
+                if (signedIn) Text(if (live) "● live" else "○ offline", color = if (live) Color(0xFF2E7D32) else Color.Gray)
+            }
 
             AccountBar(entries, activeId, busy) { id -> switchTo(id); say("Switched to ${registry.list().firstOrNull { it.id == id }?.label}") }
 
@@ -243,6 +285,8 @@ fun ConnectionScreen(registry: AccountRegistry, incomingLink: String?, onLinkHan
                         serverUrl = acct.serverUrl,
                         api = { ApiClient(store.load() ?: acct, store) },
                         token = Session.token ?: "",
+                        refreshTick = taskTick,
+                        accountLabel = activeEntry?.label ?: "",
                         busy = busy,
                         run = { label, block -> task(label, block) },
                     )
@@ -251,6 +295,7 @@ fun ConnectionScreen(registry: AccountRegistry, incomingLink: String?, onLinkHan
                         serverUrl = acct.serverUrl,
                         api = { ApiClient(store.load() ?: acct, store) },
                         token = Session.token ?: "",
+                        refreshTick = groupTick,
                         busy = busy,
                         run = { label, block -> task(label, block) },
                     )
@@ -267,6 +312,7 @@ fun ConnectionScreen(registry: AccountRegistry, incomingLink: String?, onLinkHan
                         serverUrl = acct.serverUrl,
                         api = { ApiClient(store.load() ?: acct, store) },
                         token = Session.token ?: "",
+                        refreshTick = orgTick,
                         busy = busy,
                         run = { label, block -> task(label, block) },
                     )

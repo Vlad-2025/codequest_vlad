@@ -26,6 +26,7 @@ import androidx.compose.ui.unit.dp
 import dev.securetasks.app.account.AccountStore
 import dev.securetasks.app.account.Session
 import dev.securetasks.app.net.ApiClient
+import dev.securetasks.app.notify.TaskWatch
 import dev.securetasks.shared.EncryptionKeys
 import dev.securetasks.shared.GroupDto
 import dev.securetasks.shared.Groups
@@ -69,6 +70,8 @@ fun TasksSection(
     serverUrl: String,
     api: () -> ApiClient,
     token: String,
+    refreshTick: Int,
+    accountLabel: String,
     busy: Boolean,
     run: (label: String, block: suspend () -> String) -> Unit,
 ) {
@@ -90,11 +93,13 @@ fun TasksSection(
         people = byId
         val gs = client.groups(token).groups.associateBy { it.id }
         groups = gs
-        tasks = client.tasks(token).tasks.map { verifyAndDecrypt(it, byId, gs, verified, serverUrl, store, mine, myId, json) }
+        val fetched = client.tasks(token).tasks
+        tasks = fetched.map { verifyAndDecrypt(it, byId, gs, verified, serverUrl, store, mine, myId, json) }
+        myId?.let { TaskWatch.process(context, store, fetched, byId, serverUrl, it, accountLabel) }
         message ?: "Tasks up to date: ${tasks.count { !it.dto.deleted }}."
     }
 
-    LaunchedEffect(token) { reload() }
+    LaunchedEffect(token, refreshTick) { reload(if (refreshTick > 0) "Live update" else "Refresh tasks") }
 
     /** Signs one change with the fingerprint and sends it. */
     suspend fun send(
