@@ -1,5 +1,11 @@
 package dev.securetasks.app.ui
 
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.material3.Surface
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -113,66 +119,102 @@ fun AssistantScreen(api: () -> ApiClient, token: String) {
         }
     }
 
-    // ---------------------------------------------------------------- header
-    SectionCard(
-        "Company assistant",
-        when {
-            status == null -> "Checking the server…"
-            status!!.available -> "${status!!.model} on your company's server · it can't see task contents"
-            else -> status!!.detail
-        },
-        action = {
-            if (items.isNotEmpty()) TextButton(onClick = { items = emptyList(); ChatMemory.items = emptyList() }) { Text("New chat") }
-        },
-    ) {
-        Text("Ask about", style = MaterialTheme.typography.labelLarge)
-        if (people.isEmpty()) Text("Loading people…", style = MaterialTheme.typography.bodySmall, color = tone.muted)
-        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            people.forEach { p ->
-                val on = p.email in selected
-                FilterChip(
-                    selected = on,
-                    onClick = { selected = if (on) selected - p.email else selected + p.email; ChatMemory.selected = selected },
-                    label = { Text(if (p.id == me) "me" else p.email.substringBefore('@')) },
-                )
+    val list = rememberLazyListState()
+    var pickerOpen by remember { mutableStateOf(selected.isEmpty()) }
+    // Keep the newest message in view (only when the conversation changes, not while typing).
+    LaunchedEffect(items.size, thinking) {
+        // Index 0 is the header; then one row per message; then "thinking" while waiting.
+        if (items.isNotEmpty()) list.animateScrollToItem(items.size + if (thinking) 1 else 0)
+    }
+
+    Column(Modifier.fillMaxSize()) {
+        LazyColumn(
+            state = list,
+            modifier = Modifier.weight(1f).fillMaxWidth(),
+            contentPadding = PaddingValues(16.dp, 8.dp, 16.dp, 8.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            // ------------------------------------------------------------ header + people picker
+            item(key = "header") {
+                SectionCard(
+                    "Company assistant",
+                    when {
+                        status == null -> "Checking the server…"
+                        status!!.available -> "${status!!.model} on your company's server · it can't see task contents"
+                        else -> status!!.detail
+                    },
+                    action = {
+                        if (items.isNotEmpty()) TextButton(onClick = { items = emptyList(); ChatMemory.items = emptyList() }) { Text("New chat") }
+                    },
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            if (selected.isEmpty()) "Ask about: nobody picked" else "Ask about: " + selected.joinToString { it.substringBefore('@') },
+                            style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f),
+                            maxLines = 2, overflow = TextOverflow.Ellipsis,
+                        )
+                        TextButton(onClick = { pickerOpen = !pickerOpen }) { Text(if (pickerOpen) "Done" else "Choose") }
+                    }
+                    if (pickerOpen) {
+                        if (people.isEmpty()) Text("Loading people…", style = MaterialTheme.typography.bodySmall, color = tone.muted)
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            people.forEach { p ->
+                                val on = p.email in selected
+                                FilterChip(
+                                    selected = on,
+                                    onClick = { selected = if (on) selected - p.email else selected + p.email; ChatMemory.selected = selected },
+                                    label = { Text(if (p.id == me) "me" else p.email.substringBefore('@')) },
+                                )
+                            }
+                        }
+                        Text("\"These people\" means the ones picked here. You can also type names or a group name.",
+                            style = MaterialTheme.typography.bodySmall, color = tone.muted)
+                    }
+                }
+            }
+
+            if (items.isEmpty()) {
+                item(key = "try") {
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text("Try", style = MaterialTheme.typography.labelLarge)
+                        listOf(
+                            "When are these people available between 12 and 16 today?",
+                            "Who in these people is free tomorrow 09:00-12:00?",
+                            "Find 1 hour this week when these people are all free",
+                        ).forEach { s -> SuggestionChip(onClick = { input = s }, label = { Text(s) }) }
+                    }
+                }
+            }
+            itemsIndexed(items) { _, item ->
+                if (item.role == "user") UserBubble(item.text) else AssistantBubble(item)
+            }
+            if (thinking) {
+                item(key = "thinking") {
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        LinearProgressIndicator(Modifier.fillMaxWidth())
+                        Text("Thinking… a small model on the server's CPU can take up to a minute.",
+                            style = MaterialTheme.typography.bodySmall, color = tone.muted)
+                    }
+                }
             }
         }
-        Text(
-            if (selected.isEmpty()) "Pick people here, then say \"these people\", or type names or a group name."
-            else "\"These people\" = ${selected.joinToString { it.substringBefore('@') }}",
-            style = MaterialTheme.typography.bodySmall, color = tone.muted,
-        )
-    }
 
-    // ---------------------------------------------------------------- conversation
-    if (items.isEmpty()) {
-        Text("Try", style = MaterialTheme.typography.labelLarge)
-        listOf(
-            "When are these people available between 12 and 16 today?",
-            "Who in these people is free tomorrow 09:00-12:00?",
-            "Find 1 hour this week when these people are all free",
-        ).forEach { s -> SuggestionChip(onClick = { input = s }, label = { Text(s) }) }
-    }
-    items.forEach { item ->
-        if (item.role == "user") UserBubble(item.text) else AssistantBubble(item)
-    }
-    if (thinking) {
-        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            LinearProgressIndicator(Modifier.fillMaxWidth())
-            Text("Thinking… a small model on the server's CPU can take up to a minute.",
-                style = MaterialTheme.typography.bodySmall, color = tone.muted)
-        }
-    }
-
-    // ---------------------------------------------------------------- input
-    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        OutlinedTextField(
-            value = input, onValueChange = { input = it.take(500) },
-            placeholder = { Text("Ask the assistant…") },
-            enabled = !thinking, maxLines = 4, modifier = Modifier.weight(1f),
-        )
-        FilledIconButton(enabled = !thinking && input.isNotBlank() && status?.available != false, onClick = { send(input) }) {
-            Icon(Icons.AutoMirrored.Filled.Send, contentDescription = "Send")
+        // ---------------------------------------------------------------- input bar (fixed, above the keyboard)
+        Surface(color = MaterialTheme.colorScheme.surfaceContainerLow, tonalElevation = 2.dp) {
+            Row(
+                Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                OutlinedTextField(
+                    value = input, onValueChange = { input = it.take(500) },
+                    placeholder = { Text("Ask the assistant…") },
+                    enabled = !thinking, maxLines = 4, modifier = Modifier.weight(1f),
+                )
+                FilledIconButton(enabled = !thinking && input.isNotBlank() && status?.available != false, onClick = { send(input) }) {
+                    Icon(Icons.AutoMirrored.Filled.Send, contentDescription = "Send")
+                }
+            }
         }
     }
 }

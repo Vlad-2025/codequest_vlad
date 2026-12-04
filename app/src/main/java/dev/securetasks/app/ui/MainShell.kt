@@ -22,6 +22,9 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.consumeWindowInsets
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
@@ -77,7 +80,7 @@ private val Tab.icon: ImageVector
  * Signed-in layout: top bar (account switcher, live dot), one screen per tab, bottom navigation,
  * a thin progress bar while something runs, and the latest result as a snackbar.
  */
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun MainShell(
     entries: List<AccountRegistry.Entry>,
@@ -138,11 +141,16 @@ fun MainShell(
         },
         snackbarHost = { SnackbarHost(snackbar) },
     ) { padding ->
-        Column(
-            Modifier.fillMaxSize().padding(padding).verticalScroll(rememberScrollState()).padding(PaddingValues(16.dp, 8.dp, 16.dp, 24.dp)),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            content(tab)
+        if (tab == Tab.ASSISTANT) {
+            // Chat: its own message list + an input bar that sits on the keyboard (no page scrolling).
+            Box(Modifier.fillMaxSize().padding(padding).consumeWindowInsets(padding).imePadding()) { content(tab) }
+        } else {
+            Column(
+                Modifier.fillMaxSize().padding(padding).consumeWindowInsets(padding).imePadding().verticalScroll(rememberScrollState()).padding(PaddingValues(16.dp, 8.dp, 16.dp, 24.dp)),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                content(tab)
+            }
         }
     }
 }
