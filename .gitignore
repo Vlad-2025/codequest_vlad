@@ -1,0 +1,12 @@
+.gradle/
+build/
+local.properties
+.idea/
+*.iml
+.kotlin/
+captures/
+# Never commit keys, certificates, passwords or setup codes
+infra/secrets/
+*.p12
+*.jks
+*.key
